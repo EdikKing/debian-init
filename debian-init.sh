@@ -621,18 +621,111 @@ disable_root_passwd() {
     fi
 }
 
+# --- 收集安全加固各项状态 ---
+gather_security_status() {
+    SEC_NAMES[1]="UFW 防火墙"
+    SEC_NAMES[2]="Fail2Ban 防护"
+    SEC_NAMES[3]="SSH 密钥登录"
+    SEC_NAMES[4]="自动安全更新"
+    SEC_NAMES[5]="root 密码登录"
+
+    # 1. UFW
+    if command -v ufw &> /dev/null; then
+        SEC_INSTALLED[1]="1"
+    else
+        SEC_INSTALLED[1]="0"
+    fi
+    if ufw status 2>/dev/null | grep -q "^Status: active"; then
+        SEC_ENABLED[1]="1"
+    else
+        SEC_ENABLED[1]="0"
+    fi
+
+    # 2. Fail2Ban
+    if command -v fail2ban-client &> /dev/null; then
+        SEC_INSTALLED[2]="1"
+    else
+        SEC_INSTALLED[2]="0"
+    fi
+    if systemctl is-active --quiet fail2ban 2>/dev/null; then
+        SEC_ENABLED[2]="1"
+    else
+        SEC_ENABLED[2]="0"
+    fi
+
+    # 3. SSH 密钥登录
+    if [ -s "$HOME/.ssh/authorized_keys" ] 2>/dev/null; then
+        SEC_INSTALLED[3]="1"
+    else
+        SEC_INSTALLED[3]="0"
+    fi
+    if grep -q "^PasswordAuthentication no" /etc/ssh/sshd_config 2>/dev/null \
+        && grep -q "^PubkeyAuthentication yes" /etc/ssh/sshd_config 2>/dev/null; then
+        SEC_ENABLED[3]="1"
+    else
+        SEC_ENABLED[3]="0"
+    fi
+
+    # 4. 自动安全更新
+    if dpkg -l unattended-upgrades 2>/dev/null | grep -q "^ii"; then
+        SEC_INSTALLED[4]="1"
+    else
+        SEC_INSTALLED[4]="0"
+    fi
+    if grep -qs 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null; then
+        SEC_ENABLED[4]="1"
+    else
+        SEC_ENABLED[4]="0"
+    fi
+
+    # 5. 禁用 root 密码登录
+    SEC_INSTALLED[5]="-"
+    if grep -q "^PermitRootLogin prohibit-password" /etc/ssh/sshd_config 2>/dev/null; then
+        SEC_ENABLED[5]="1"
+    else
+        SEC_ENABLED[5]="0"
+    fi
+}
+
+# --- 格式化状态标签 ---
+sec_status_tag() {
+    local TYPE="$1"
+    local VAL="$2"
+
+    case "${TYPE}_${VAL}" in
+        installed_1)  echo -e "${GREEN}[已安装]${NC}" ;;
+        installed_0)  echo -e "${RED}[未安装]${NC}" ;;
+        installed_-)  echo -e "        " ;;
+        enabled_1)    echo -e "${GREEN}[已启用]${NC}" ;;
+        enabled_0)    echo -e "${YELLOW}[已禁用]${NC}" ;;
+    esac
+}
+
 # --- 安全加固子菜单 ---
 security_menu() {
     while true; do
+        gather_security_status
+
         echo ""
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       安全加固${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
-        echo -e "  ${YELLOW}1${NC}) UFW 防火墙          - 安装配置防火墙，放行 22/80/443"
-        echo -e "  ${YELLOW}2${NC}) Fail2Ban 防护        - SSH 暴力破解防护 (5次/5分钟)"
-        echo -e "  ${YELLOW}3${NC}) SSH 密钥登录         - 从 GitHub 获取公钥，禁用密码登录"
-        echo -e "  ${YELLOW}4${NC}) 自动安全更新         - 自动安装关键安全补丁"
-        echo -e "  ${YELLOW}5${NC}) 禁用 root 密码登录    - PermitRootLogin prohibit-password"
+
+        for i in 1 2 3 4 5; do
+            local TAG_INSTALLED
+            local TAG_ENABLED
+            TAG_INSTALLED=$(sec_status_tag "installed" "${SEC_INSTALLED[$i]}")
+            TAG_ENABLED=$(sec_status_tag "enabled" "${SEC_ENABLED[$i]}")
+
+            case $i in
+                1) echo -e "  ${YELLOW}1${NC}) UFW 防火墙          ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
+                2) echo -e "  ${YELLOW}2${NC}) Fail2Ban 防护        ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
+                3) echo -e "  ${YELLOW}3${NC}) SSH 密钥登录         ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
+                4) echo -e "  ${YELLOW}4${NC}) 自动安全更新         ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
+                5) echo -e "  ${YELLOW}5${NC}) 禁用 root 密码登录    ${TAG_ENABLED}" ;;
+            esac
+        done
+
         echo -e "  ${YELLOW}0${NC}) 返回主菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
