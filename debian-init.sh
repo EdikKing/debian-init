@@ -1,10 +1,20 @@
 #!/bin/bash
 # =======================================================================================
 # Debian 系统一键初始化脚本
-# 目标版本: Debian 11+
-# 功能: 1. 允许Root SSH登录  2. 更新软件源至国内镜像  3. 安装常用工具  4. 修复PATH问题
-# 参考项目: https://github.com/Mapleawaa/PVE-Tools-9
-# 使用方法:切换到root用户后执行 chmod +x debian-init.sh && ./debian-init.sh
+#
+# 版本:       v1.0.0
+# 更新日期:   2026-06-02
+# 目标系统:   Debian 11+
+# 参考项目:   https://github.com/Mapleawaa/PVE-Tools-9
+#
+# 功能模块:
+#   1. 初始化配置    Root SSH / 软件源 / 常用工具 / service 修复
+#   2. 系统基础配置  时区 / Locale / 主机名 / Swap
+#   3. 安全加固      UFW / Fail2Ban / SSH密钥 / 自动更新 / root 密码
+#   4. 性能优化      BBR / sysctl / journald
+#   5. 监控与运维    工具包 / 定时任务 / 系统摘要
+#
+# 使用方法: 切换到 root 用户后执行 chmod +x debian-init.sh && ./debian-init.sh
 # =======================================================================================
 
 # --- 启用严格模式，提高脚本健壮性 ---
@@ -34,7 +44,7 @@ check_root() {
     success "Root 权限检查通过。"
 }
 
-# --- 1. 配置Root SSH登录 ---
+# --- 初始化配置: 配置Root SSH登录 ---
 configure_root_ssh() {
     info "开始配置Root SSH登录..."
     local SSH_CONFIG="/etc/ssh/sshd_config"
@@ -396,7 +406,7 @@ system_basic_menu() {
 
 # --- 安全加固 ---
 
-# 1. UFW 防火墙配置 ---
+# 安全加固 - UFW 防火墙配置
 
 ufw_ensure_installed() {
     if ! command -v ufw &> /dev/null; then
@@ -634,7 +644,7 @@ configure_ufw() {
     done
 }
 
-# 2. Fail2Ban 安全防护 ---
+# 安全加固 - Fail2Ban 安全防护
 
 f2b_ensure_installed() {
     if ! command -v fail2ban-client &> /dev/null; then
@@ -1014,7 +1024,7 @@ configure_fail2ban() {
     done
 }
 
-# 3. SSH 密钥登录强化 ---
+# 安全加固 - SSH 密钥登录强化
 
 ssh_key_show_status() {
     echo ""
@@ -1181,7 +1191,7 @@ setup_ssh_key() {
     done
 }
 
-# 4. 自动安全更新 ---
+# 安全加固 - 自动安全更新
 
 auto_updates_show_status() {
     echo ""
@@ -1287,7 +1297,7 @@ configure_auto_updates() {
     done
 }
 
-# 5. 禁用 root 密码登录
+# 安全加固 - 禁用 root 密码登录
 disable_root_passwd() {
     info "开始禁用 root 密码登录..."
 
@@ -1324,7 +1334,7 @@ PERF_BAK="/etc/sysctl.d/99-debian-init-tuning.conf.bak"
 JOURNALD_CONF="/etc/systemd/journald.conf.d/99-debian-init-journald.conf"
 JOURNALD_BAK="/etc/systemd/journald.conf.d/99-debian-init-journald.conf.bak"
 
-# 1. BBR 拥塞控制
+# 性能优化 - BBR 拥塞控制
 bbr_show_status() {
     echo ""
     echo -e "${GREEN}══════════════ BBR 拥塞控制状态 ══════════════${NC}"
@@ -1416,7 +1426,7 @@ disable_bbr() {
     success "BBR 已禁用。"
 }
 
-# 2. sysctl 内核调优
+# 性能优化 - sysctl 内核调优
 sysctl_show_status() {
     echo ""
     echo -e "${GREEN}══════════════ sysctl 内核参数状态 ══════════════${NC}"
@@ -1532,7 +1542,7 @@ restore_sysctl() {
     success "内核参数已恢复为默认。"
 }
 
-# 3. systemd-journald 调优
+# 性能优化 - systemd-journald 调优
 journald_show_status() {
     echo ""
     echo -e "${GREEN}══════════════ journald 日志状态 ══════════════${NC}"
@@ -2230,7 +2240,7 @@ security_menu() {
     done
 }
 
-# --- 2. 更换软件源为国内镜像 ---
+# --- 初始化配置: 更换软件源为国内镜像 ---
 
 # 预设镜像源配置  (序号:名称:域名:地区)
 MIRROR_NAMES=(
@@ -2498,7 +2508,7 @@ update_software_sources() {
     fi
 }
 
-# --- 3. 安装常用工具 ---
+# --- 初始化配置: 安装常用工具 ---
 install_common_tools() {
     info "开始安装常用工具: sudo, net-tools, curl, gnupg2, lsb-release, zip, unzip..."
     apt-get install -y sudo net-tools curl gnupg2 lsb-release zip unzip
@@ -2509,7 +2519,7 @@ install_common_tools() {
     fi
 }
 
-# --- 4. 修复 'service: command not found' 问题 ---
+# --- 初始化配置: 修复 'service: command not found' 问题 ---
 fix_service_command() {
     info "正在修复 'service' 命令未找到的问题..."
 
@@ -2655,7 +2665,7 @@ MAIN_MENU_MAX=5
 show_menu() {
     echo ""
     echo -e "${GREEN}============================================${NC}"
-    echo -e "${GREEN}       Debian 系统初始化脚本  v1.0${NC}"
+    echo -e "${GREEN}       Debian 系统初始化脚本  v1.0.0${NC}"
     echo -e "${GREEN}============================================${NC}"
     echo -e "  ${YELLOW}1${NC}) 初始化配置              - Root SSH / 软件源 / 常用工具 / service修复"
     echo -e "  ${YELLOW}2${NC}) 系统基础配置            - 时区 / Locale / 主机名 / Swap"
