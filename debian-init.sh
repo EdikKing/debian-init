@@ -348,19 +348,51 @@ manage_swap() {
 }
 
 # --- 收集系统当前状态信息 ---
+# 注意: 全部使用 local 避免污染全局变量, 并在每行尾部用 || true 兜底,
+#       防止 set -e + set -o pipefail 在最小化系统上意外退出
 gather_system_status() {
-    STATUS_TZ=$(timedatectl show --property=Timezone --value 2>/dev/null || echo "未知")
-    STATUS_TIME=$(date '+%Y-%m-%d %H:%M:%S')
-
     local LOCALE_CONF="/etc/default/locale"
-    if [ -f "$LOCALE_CONF" ] && grep -q "^LANG=" "$LOCALE_CONF" 2>/dev/null; then
-        STATUS_LANG=$(grep "^LANG=" "$LOCALE_CONF" | head -1 | cut -d= -f2 | tr -d '"' | tr -d "'")
-    fi
-    STATUS_LANG="${STATUS_LANG:-${LANG:-未设置}}"
 
+    # 初始化默认值, 这样即使后续命令失败, 变量也始终有值 (避免 set -u 触发)
+    STATUS_TZ="未知"
+    STATUS_TIME="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '未知')"
+    STATUS_LANG="${LANG:-未设置}"
+    STATUS_HOSTNAME="未知"
+    STATUS_SWAP_TOTAL="0"
+    STATUS_SWAP_USED="0"
+
+    # 尝试获取时区
+    if command -v timedatectl &> /dev/null; then
+        STATUS_TZ=$(timedatectl show --property=Timezone --value 2>/dev/null || echo "未知")
+    fi
+
+    # 尝试从 /etc/default/locale 读取语言
+    if [ -f "$LOCALE_CONF" ]; then
+        local DETECTED_LANG
+        DETECTED_LANG=$(grep "^LANG=" "$LOCALE_CONF" 2>/dev/null | head -1 | cut -d= -f2 | tr -d '"' | tr -d "'" || true)
+        if [ -n "$DETECTED_LANG" ]; then
+            STATUS_LANG="$DETECTED_LANG"
+        fi
+    fi
+
+    # 尝试获取主机名
     STATUS_HOSTNAME=$(hostname 2>/dev/null || echo "未知")
-    STATUS_SWAP_TOTAL=$(free -m 2>/dev/null | awk '/Swap:/ {print $2}')
-    STATUS_SWAP_USED=$(free -m 2>/dev/null | awk '/Swap:/ {print $3}')
+
+    # 尝试获取 Swap 信息
+    if command -v free &> /dev/null; then
+        local SWAP_INFO
+        SWAP_INFO=$(free -m 2>/dev/null || true)
+        if [ -n "$SWAP_INFO" ]; then
+            STATUS_SWAP_TOTAL=$(echo "$SWAP_INFO" | awk '/Swap:/ {print $2}' || echo "0")
+            STATUS_SWAP_USED=$(echo "$SWAP_INFO" | awk '/Swap:/ {print $3}' || echo "0")
+        fi
+    fi
+
+    # 兜底: 防止空值在 set -u 下报错
+    [ -z "$STATUS_TZ" ] && STATUS_TZ="未知"
+    [ -z "$STATUS_TIME" ] && STATUS_TIME="未知"
+    [ -z "$STATUS_LANG" ] && STATUS_LANG="未设置"
+    [ -z "$STATUS_HOSTNAME" ] && STATUS_HOSTNAME="未知"
     [ -z "$STATUS_SWAP_TOTAL" ] && STATUS_SWAP_TOTAL="0"
     [ -z "$STATUS_SWAP_USED" ] && STATUS_SWAP_USED="0"
 }
@@ -368,6 +400,15 @@ gather_system_status() {
 # --- 打印系统当前状态面板 ---
 show_system_status() {
     gather_system_status
+
+    # 二次兜底: 防止 set -u 在 set -e 之外意外触发
+    # 即使 gather_system_status 内部未完整运行, 这里也保证所有变量有值
+    : "${STATUS_TZ:=未知}"
+    : "${STATUS_TIME:=未知}"
+    : "${STATUS_LANG:=未设置}"
+    : "${STATUS_HOSTNAME:=未知}"
+    : "${STATUS_SWAP_TOTAL:=0}"
+    : "${STATUS_SWAP_USED:=0}"
 
     echo ""
     echo -e "${GREEN}┌─────────────────── 系统当前状态 ───────────────────┐${NC}"
