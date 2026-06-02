@@ -390,10 +390,9 @@ system_basic_menu() {
 
 # --- 安全加固 ---
 
-# 1. UFW 防火墙配置
-configure_ufw() {
-    info "开始配置 UFW 防火墙..."
+# 1. UFW 防火墙配置 ---
 
+ufw_ensure_installed() {
     if ! command -v ufw &> /dev/null; then
         info "UFW 未安装，正在安装..."
         apt-get install -y ufw
@@ -401,6 +400,143 @@ configure_ufw() {
             error "UFW 安装失败。"
             return 1
         fi
+        success "UFW 安装完成。"
+    fi
+    return 0
+}
+
+ufw_view_rules() {
+    ufw_ensure_installed || return 1
+
+    echo ""
+    echo -e "${GREEN}===== UFW 当前状态与规则 =====${NC}"
+    ufw status verbose 2>/dev/null || ufw status 2>/dev/null
+
+    echo ""
+    echo -e "${YELLOW}已放行端口列表:${NC}"
+    local RULES
+    RULES=$(ufw status numbered 2>/dev/null | grep -i "allow" || true)
+    if [ -z "$RULES" ]; then
+        echo "  (暂无放行规则)"
+    else
+        echo "$RULES"
+    fi
+    echo ""
+}
+
+ufw_add_custom_port() {
+    ufw_ensure_installed || return 1
+
+    echo ""
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "${GREEN}       添加自定义端口放行规则${NC}"
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "  示例: 8080/tcp   放行 TCP 8080 端口"
+    echo -e "  示例: 3306        放行 TCP+UDP 3306 端口"
+    echo -e "  示例: 5432/tcp    放行 TCP 5432 端口"
+    echo -e "${GREEN}----------------------------------------${NC}"
+
+    read -r -p "请输入端口号或端口/协议 (留空取消): " PORT_RULE
+
+    if [ -z "$PORT_RULE" ]; then
+        info "已取消添加端口。"
+        return 0
+    fi
+
+    if ! [[ "$PORT_RULE" =~ ^[0-9]+(/tcp|/udp)?$ ]]; then
+        error "端口格式无效，请输入数字或数字/协议 (如 8080/tcp)。"
+        return 1
+    fi
+
+    echo ""
+    read -r -p "请输入规则备注 (可选): " RULE_COMMENT
+
+    local COMMENT_ARG=""
+    if [ -n "$RULE_COMMENT" ]; then
+        COMMENT_ARG="comment '${RULE_COMMENT}'"
+    fi
+
+    ufw allow $PORT_RULE $COMMENT_ARG
+    if [ $? -eq 0 ]; then
+        success "已放行端口: ${PORT_RULE}"
+        ufw status | grep "$PORT_RULE" || true
+    else
+        error "端口放行失败。"
+        return 1
+    fi
+}
+
+ufw_disable() {
+    ufw_ensure_installed || return 1
+
+    echo ""
+    echo -e "${YELLOW}警告: 禁用 UFW 将移除所有入站限制，系统将直接暴露在网络中！${NC}"
+    read -r -p "确认禁用 UFW 防火墙? [y/N]: " CONFIRM_DISABLE
+
+    if [ "${CONFIRM_DISABLE}" != "y" ] && [ "${CONFIRM_DISABLE}" != "Y" ]; then
+        info "已取消禁用操作。"
+        return 0
+    fi
+
+    ufw disable
+    if [ $? -eq 0 ]; then
+        systemctl disable ufw 2>/dev/null
+        success "UFW 防火墙已禁用并取消开机自启。"
+    else
+        error "UFW 禁用失败。"
+        return 1
+    fi
+}
+
+ufw_install_enable() {
+    ufw_ensure_installed || return 1
+
+    echo ""
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "${GREEN}       安装并启用 UFW 防火墙${NC}"
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "  默认建议放行以下端口以保证基本服务可用:"
+    echo -e "    - TCP 22  (SSH 远程登录)"
+    echo -e "    - TCP 80  (HTTP Web 服务)"
+    echo -e "    - TCP 443 (HTTPS Web 服务)"
+    echo ""
+    echo -e "  1) 使用默认规则 (放行 22, 80, 443)"
+    echo -e "  2) 自定义选择要放行的端口"
+    echo -e "  0) 返回"
+    echo -e "${GREEN}----------------------------------------${NC}"
+
+    read -r -p "请选择 [1/2/0]: " UFW_SETUP_CHOICE
+
+    local PORTS_TO_ALLOW=()
+
+    case "${UFW_SETUP_CHOICE}" in
+        1)
+            PORTS_TO_ALLOW=("22/tcp|SSH" "80/tcp|HTTP" "443/tcp|HTTPS")
+            ;;
+        2)
+            echo ""
+            for PORT_DEF in "22/tcp|SSH" "80/tcp|HTTP" "443/tcp|HTTPS"; do
+                local PORT="${PORT_DEF%%|*}"
+                local NAME="${PORT_DEF##*|}"
+                read -r -p "是否放行 ${NAME} 端口 (${PORT}) ? [Y/n]: " ALLOW_THIS
+                if [ "${ALLOW_THIS}" != "n" ] && [ "${ALLOW_THIS}" != "N" ]; then
+                    PORTS_TO_ALLOW+=("$PORT_DEF")
+                fi
+            done
+            ;;
+        0)
+            info "已取消 UFW 安装配置。"
+            return 0
+            ;;
+        *)
+            warn "无效输入，已取消。"
+            return 1
+            ;;
+    esac
+
+    if [ ${#PORTS_TO_ALLOW[@]} -eq 0 ]; then
+        warn "未选择任何端口，默认只放行 SSH (22/tcp)。"
+        PORTS_TO_ALLOW=("22/tcp|SSH")
     fi
 
     ufw --force reset 2>/dev/null
@@ -410,21 +546,50 @@ configure_ufw() {
     ufw default allow outgoing
     info "默认策略: 拒绝入站 / 允许出站。"
 
-    ufw allow 22/tcp comment 'SSH'
-    ufw allow 80/tcp comment 'HTTP'
-    ufw allow 443/tcp comment 'HTTPS'
-    info "已放行端口: TCP 22 (SSH), 80 (HTTP), 443 (HTTPS)"
+    local ALLOWED_LIST=""
+    for PORT_DEF in "${PORTS_TO_ALLOW[@]}"; do
+        local PORT="${PORT_DEF%%|*}"
+        local NAME="${PORT_DEF##*|}"
+        ufw allow "$PORT" comment "$NAME" 2>/dev/null
+        ALLOWED_LIST="${ALLOWED_LIST}${PORT}(${NAME}) "
+    done
+    info "已放行端口: ${ALLOWED_LIST}"
 
     ufw --force enable
     if [ $? -eq 0 ]; then
         systemctl enable ufw 2>/dev/null
         success "UFW 防火墙已启用并设为开机自启。"
-        info "当前 UFW 状态:"
         ufw status verbose
     else
         error "UFW 启用失败。"
         return 1
     fi
+}
+
+configure_ufw() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       UFW 防火墙管理${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 安装并启用        - 配置默认策略并放行端口"
+        echo -e "  ${YELLOW}2${NC}) 添加自定义端口    - 放行额外的端口"
+        echo -e "  ${YELLOW}3${NC}) 查看已放行端口    - 显示当前规则和状态"
+        echo -e "  ${YELLOW}4${NC}) 禁用 UFW          - 关闭防火墙"
+        echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-4/0]: " UFW_CHOICE
+
+        case "${UFW_CHOICE}" in
+            1) ufw_install_enable ;;
+            2) ufw_add_custom_port ;;
+            3) ufw_view_rules ;;
+            4) ufw_disable ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${UFW_CHOICE}'，请重新选择。" ;;
+        esac
+    done
 }
 
 # 2. Fail2Ban 安全防护
