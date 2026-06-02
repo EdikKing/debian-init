@@ -1735,6 +1735,7 @@ performance_menu() {
 CRON_UPDATE_FILE="/etc/cron.d/debian-init-update"
 CRON_LOGROTATE_FILE="/etc/cron.d/debian-init-logrotate"
 CRON_BAK_DIR="/var/backups/debian-init-cron"
+PUBLIC_IP_CACHE="/var/lib/debian-init/public_ip"
 
 monitor_tools_status() {
     echo ""
@@ -1960,14 +1961,27 @@ system_info_summary() {
     echo -e "  内网 IP:       ${INTERNAL_IP:-未获取}"
 
     info "正在获取公网 IP..."
-    local PUBLIC_IP
-    PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || \
-                curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || \
-                curl -fsS --max-time 5 https://ip.sb 2>/dev/null)
+    local PUBLIC_IP=""
+    local IP_SOURCES=("https://api.ipify.org" "https://ifconfig.me" "https://ip.sb")
+    for SRC in "${IP_SOURCES[@]}"; do
+        PUBLIC_IP=$(curl -fsS --max-time 5 "$SRC" 2>/dev/null || true)
+        [ -n "$PUBLIC_IP" ] && break
+    done
+
     if [ -n "$PUBLIC_IP" ]; then
         echo -e "  公网 IP:       ${GREEN}${PUBLIC_IP}${NC}"
+        # 缓存成功的 IP 供后续离线/网络故障时使用
+        mkdir -p "$(dirname "$PUBLIC_IP_CACHE")" 2>/dev/null || true
+        echo "$PUBLIC_IP" > "$PUBLIC_IP_CACHE" 2>/dev/null || true
     else
-        echo -e "  公网 IP:       ${YELLOW}获取失败 (网络不可达)${NC}"
+        # 失败时回退到上次成功缓存
+        if [ -s "$PUBLIC_IP_CACHE" ]; then
+            local CACHED_IP
+            CACHED_IP=$(cat "$PUBLIC_IP_CACHE" 2>/dev/null | head -1)
+            echo -e "  公网 IP:       ${YELLOW}获取失败${NC} (使用缓存: ${GREEN}${CACHED_IP}${NC})"
+        else
+            echo -e "  公网 IP:       ${YELLOW}未获取过公网 IP${NC}"
+        fi
     fi
 
     echo -e "\n${YELLOW}── 网络流量统计 (RX/TX MB) ──${NC}"
