@@ -2292,7 +2292,7 @@ update_software_sources() {
 # --- 3. 安装常用工具 ---
 install_common_tools() {
     info "开始安装常用工具: sudo, net-tools, curl, gnupg2, lsb-release, zip, unzip..."
-    apt install -y sudo net-tools curl gnupg2 lsb-release zip unzip
+    apt-get install -y sudo net-tools curl gnupg2 lsb-release zip unzip
     if [ $? -eq 0 ]; then
         success "常用工具安装完成。"
     else
@@ -2307,7 +2307,7 @@ fix_service_command() {
     # 方法1: 安装 sysvinit-utils (提供 service 命令)
     if ! command -v service &> /dev/null; then
         info "未找到 service 命令，尝试安装 sysvinit-utils 包..."
-        apt install -y sysvinit-utils
+        apt-get install -y sysvinit-utils
         if command -v service &> /dev/null; then
             success "sysvinit-utils 安装成功，service 命令已可用。"
         else
