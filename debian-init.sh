@@ -23,6 +23,9 @@
 # -o pipefail: 管道中任一命令失败则整体失败
 set -euo pipefail
 
+# --- 防止 apt/dpkg 弹出交互式配置界面 ---
+export DEBIAN_FRONTEND=noninteractive
+
 # --- 定义颜色输出变量，让脚本输出更美观 ---
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -1881,8 +1884,9 @@ configure_cron() {
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=root
+DEBIAN_FRONTEND=noninteractive
 
-0 4 * * 0 root apt-get update -y >> /var/log/debian-init-cron/update.log 2>&1 && apt-get upgrade -y >> /var/log/debian-init-cron/update.log 2>&1
+0 4 * * 0 root apt-get update -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" >> /var/log/debian-init-cron/update.log 2>&1 && apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" >> /var/log/debian-init-cron/update.log 2>&1
 EOF
 
     cat > "$CRON_LOGROTATE_FILE" <<'EOF'
