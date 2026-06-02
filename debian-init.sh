@@ -423,6 +423,11 @@ show_system_status() {
 
 # --- 系统基础配置子菜单 ---
 system_basic_menu() {
+    # 临时禁用 set -e / set -u 以确保用户输入流程不会被意外的
+    # set -e + set -u 组合中断 (例如 read 返回非零、空变量引用等)
+    set +e
+    set +u
+
     while true; do
         show_system_status
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -435,17 +440,21 @@ system_basic_menu() {
         echo -e "  ${YELLOW}0${NC}) 返回主菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        read -r -p "请选择 [1-4/0]: " SUB_CHOICE
+        read -r -p "请选择 [1-4/0]: " SUB_CHOICE || SUB_CHOICE=""
 
         case "${SUB_CHOICE}" in
             1) set_timezone ;;
             2) configure_locale ;;
             3) set_hostname ;;
             4) manage_swap ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${SUB_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    # 恢复 set 选项 (脚本全局启用了 set -euo pipefail)
+    set -e
+    set -u
 }
 
 # --- 安全加固 ---
@@ -663,6 +672,9 @@ ufw_show_status() {
 }
 
 configure_ufw() {
+    set +e
+    set +u
+
     while true; do
         ufw_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -675,17 +687,20 @@ configure_ufw() {
         echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        read -r -p "请选择 [1-4/0]: " UFW_CHOICE
+        read -r -p "请选择 [1-4/0]: " UFW_CHOICE || UFW_CHOICE=""
 
         case "${UFW_CHOICE}" in
             1) ufw_install_enable ;;
             2) ufw_add_custom_port ;;
             3) ufw_view_rules ;;
             4) ufw_disable ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${UFW_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # 安全加固 - Fail2Ban 安全防护
@@ -805,7 +820,7 @@ f2b_service_control() {
         echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        read -r -p "请选择 [1-5/0]: " SVC_CHOICE
+        read -r -p "请选择 [1-5/0]: " SVC_CHOICE || SVC_CHOICE=""
 
         case "${SVC_CHOICE}" in
             1)
@@ -828,14 +843,20 @@ f2b_service_control() {
                 systemctl disable fail2ban 2>/dev/null
                 success "Fail2Ban 开机自启已禁用。"
                 ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 f2b_config_management() {
     f2b_ensure_installed || return 1
+
+    set +e
+    set +u
 
     local JAIL_LOCAL="/etc/fail2ban/jail.local"
 
@@ -964,10 +985,13 @@ f2b_config_management() {
                     info "已取消重置。"
                 fi
                 ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 f2b_status_monitor() {
@@ -1013,6 +1037,9 @@ f2b_status_monitor() {
 }
 
 configure_fail2ban() {
+    set +e
+    set +u
+
     while true; do
         echo ""
         echo -e "${GREEN}══════════════ Fail2Ban 防护管理状态 ══════════════${NC}"
@@ -1062,10 +1089,13 @@ configure_fail2ban() {
             3) f2b_service_control ;;
             4) f2b_config_management ;;
             5) f2b_status_monitor ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${F2B_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # 安全加固 - SSH 密钥登录强化
@@ -1224,15 +1254,18 @@ setup_ssh_key() {
         echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        read -r -p "请选择 [1-2/0]: " SSH_KEY_CHOICE
+        read -r -p "请选择 [1-2/0]: " SSH_KEY_CHOICE || SSH_KEY_CHOICE=""
 
         case "${SSH_KEY_CHOICE}" in
             1) ssh_key_enable ;;
             2) ssh_key_disable ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${SSH_KEY_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # 安全加固 - 自动安全更新
@@ -1330,15 +1363,18 @@ configure_auto_updates() {
         echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        read -r -p "请选择 [1-2/0]: " AU_CHOICE
+        read -r -p "请选择 [1-2/0]: " AU_CHOICE || AU_CHOICE=""
 
         case "${AU_CHOICE}" in
             1) auto_updates_enable ;;
             2) auto_updates_disable ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${AU_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # 安全加固 - 禁用 root 密码登录
@@ -1741,6 +1777,9 @@ performance_show_status() {
 
 # --- 性能优化子菜单 ---
 performance_menu() {
+    set +e
+    set +u
+
     while true; do
         performance_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -1800,10 +1839,13 @@ performance_menu() {
                     esac
                 done
                 ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${PERF_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # --- 监控与运维 ---
@@ -2138,6 +2180,9 @@ maintenance_show_status() {
 
 # --- 监控与运维子菜单 ---
 maintenance_menu() {
+    set +e
+    set +u
+
     while true; do
         maintenance_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -2185,10 +2230,13 @@ maintenance_menu() {
             3)
                 system_info_summary
                 ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${MAINT_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # --- 收集安全加固各项状态 ---
@@ -2261,16 +2309,21 @@ sec_status_tag() {
     local TYPE="$1"
     local VAL="$2"
 
+    # 使用 printf 而非 echo -e: printf 不会自动追加换行符
+    # 这样多个标签可以并排显示而不会换行
     case "${TYPE}_${VAL}" in
-        installed_1)  echo -e "${GREEN}[已安装]${NC}" ;;
-        installed_0)  echo -e "${RED}[未安装]${NC}" ;;
-        enabled_1)    echo -e "${GREEN}[已启用]${NC}" ;;
-        enabled_0)    echo -e "${YELLOW}[已禁用]${NC}" ;;
+        installed_1)  printf "${GREEN}[已安装]${NC}" ;;
+        installed_0)  printf "${RED}[未安装]${NC}" ;;
+        enabled_1)    printf "${GREEN}[已启用]${NC}" ;;
+        enabled_0)    printf "${YELLOW}[已禁用]${NC}" ;;
     esac
 }
 
 # --- 安全加固子菜单 ---
 security_menu() {
+    set +e
+    set +u
+
     while true; do
         gather_security_status
 
@@ -2325,10 +2378,13 @@ security_menu() {
             3) setup_ssh_key ;;
             4) configure_auto_updates ;;
             5) disable_root_passwd ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${SEC_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # --- 初始化配置: 更换软件源为国内镜像 ---
@@ -2714,6 +2770,9 @@ init_config_show_status() {
 
 # --- 初始化配置子菜单 ---
 init_config_menu() {
+    set +e
+    set +u
+
     while true; do
         init_config_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -2727,7 +2786,7 @@ init_config_menu() {
         echo -e "  ${YELLOW}0${NC}) 返回主菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        read -r -p "请选择 [1-5/0]: " SUB_CHOICE
+        read -r -p "请选择 [1-5/0]: " SUB_CHOICE || SUB_CHOICE=""
 
         case "${SUB_CHOICE}" in
             1) configure_root_ssh ;;
@@ -2735,10 +2794,13 @@ init_config_menu() {
             3) install_common_tools ;;
             4) fix_service_command ;;
             5) init_config_run_all ;;
-            0) return 0 ;;
+            0) break ;;
             *) warn "无效输入 '${SUB_CHOICE}'，请重新选择。" ;;
         esac
     done
+
+    set -e
+    set -u
 }
 
 # --- 初始化配置一键执行 ---
@@ -2771,9 +2833,13 @@ show_menu() {
 main() {
     check_root
 
+    # 主菜单用户输入流程也禁用 set -e / set -u, 防止意外中断
+    set +e
+    set +u
+
     while true; do
         show_menu
-        read -r -p "请输入选项数字 [0-${MAIN_MENU_MAX}]: " CHOICE
+        read -r -p "请输入选项数字 [0-${MAIN_MENU_MAX}]: " CHOICE || CHOICE=""
 
         case "${CHOICE}" in
             1)
@@ -2802,7 +2868,7 @@ main() {
         esac
 
         echo ""
-        read -r -p "操作完成。按回车键返回主菜单，输入 q 退出: " NEXT
+        read -r -p "操作完成。按回车键返回主菜单，输入 q 退出: " NEXT || NEXT=""
         if [ "${NEXT}" = "q" ] || [ "${NEXT}" = "Q" ]; then
             info "用户选择退出，脚本结束。"
             exit 0
