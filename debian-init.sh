@@ -1570,6 +1570,329 @@ performance_menu() {
     done
 }
 
+# --- 监控与运维 ---
+
+CRON_UPDATE_FILE="/etc/cron.d/debian-init-update"
+CRON_LOGROTATE_FILE="/etc/cron.d/debian-init-logrotate"
+CRON_BAK_DIR="/var/backups/debian-init-cron"
+
+monitor_tools_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ 监控工具包状态 ══════════════${NC}"
+    for TOOL in htop iotop iftop ncdu tmux; do
+        if command -v "$TOOL" &> /dev/null; then
+            local VER
+            VER=$($TOOL --version 2>/dev/null | head -1 || echo "已安装")
+            echo -e "  ${TOOL}: ${GREEN}已安装${NC}  ($VER)"
+        else
+            echo -e "  ${TOOL}: ${RED}未安装${NC}"
+        fi
+    done
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+install_monitor_tools() {
+    info "开始安装监控工具包..."
+
+    local TOOLS=("htop" "iotop" "iftop" "ncdu" "tmux")
+    local MISSING=()
+
+    for TOOL in "${TOOLS[@]}"; do
+        if ! command -v "$TOOL" &> /dev/null; then
+            MISSING+=("$TOOL")
+        fi
+    done
+
+    if [ ${#MISSING[@]} -eq 0 ]; then
+        success "所有监控工具已安装，无需操作。"
+        monitor_tools_status
+        return 0
+    fi
+
+    info "缺失工具: ${MISSING[*]}"
+
+    apt-get install -y "${MISSING[@]}"
+    if [ $? -ne 0 ]; then
+        error "部分工具安装失败，请检查 apt 源。"
+        return 1
+    fi
+
+    success "监控工具包安装完成。"
+    monitor_tools_status
+
+    echo ""
+    echo -e "${YELLOW}--- 工具使用提示 ---${NC}"
+    echo -e "  ${GREEN}htop${NC}    - 进程监控 (F1=帮助, q=退出)"
+    echo -e "  ${GREEN}iotop${NC}   - 磁盘 I/O 监控 (需 root)"
+    echo -e "  ${GREEN}iftop${NC}   - 实时网络流量 (需 root)"
+    echo -e "  ${GREEN}ncdu${NC}    - 磁盘空间分析 (交互式)"
+    echo -e "  ${GREEN}tmux${NC}    - 终端会话管理 (Ctrl+B 后按 d 脱离)"
+    echo ""
+}
+
+uninstall_monitor_tools() {
+    echo ""
+    echo -e "${YELLOW}警告: 将卸载以下监控工具: htop iotop iftop ncdu tmux${NC}"
+    read -r -p "确认卸载? [y/N]: " CONFIRM
+
+    if [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ]; then
+        info "已取消。"
+        return 0
+    fi
+
+    apt-get purge -y htop iotop iftop ncdu tmux
+    apt-get autoremove -y
+    success "监控工具已卸载。"
+}
+
+cron_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ 定时任务状态 ══════════════${NC}"
+
+    if [ -f "$CRON_UPDATE_FILE" ]; then
+        echo -e "  系统更新任务:  ${GREEN}已配置${NC}  (每周日凌晨 4:00)"
+    else
+        echo -e "  系统更新任务:  ${YELLOW}未配置${NC}"
+    fi
+
+    if [ -f "$CRON_LOGROTATE_FILE" ]; then
+        echo -e "  日志清理任务:  ${GREEN}已配置${NC}  (每日凌晨 3:30)"
+    else
+        echo -e "  日志清理任务:  ${YELLOW}未配置${NC}"
+    fi
+
+    echo ""
+    echo -e "${YELLOW}所有 cron.d 任务:${NC}"
+    ls -1 /etc/cron.d/ 2>/dev/null | grep -v -e "^[.]" -e "^(placeholder)" | head -10
+    echo ""
+}
+
+configure_cron() {
+    cron_show_status
+
+    mkdir -p "$CRON_BAK_DIR"
+    mkdir -p /var/log/debian-init-cron
+
+    cat > "$CRON_UPDATE_FILE" <<'EOF'
+# debian-init 自动生成的系统更新任务
+# 每周日凌晨 4:00 执行 apt update && apt upgrade
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=root
+
+0 4 * * 0 root apt-get update -y >> /var/log/debian-init-cron/update.log 2>&1 && apt-get upgrade -y >> /var/log/debian-init-cron/update.log 2>&1
+EOF
+
+    cat > "$CRON_LOGROTATE_FILE" <<'EOF'
+# debian-init 自动生成的日志清理任务
+# 每日凌晨 3:30 清理 30 天前的日志
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=root
+
+30 3 * * * root /usr/bin/find /var/log -type f -name "*.log" -mtime +30 -delete >> /var/log/debian-init-cron/logrotate.log 2>&1
+EOF
+
+    cat > /etc/logrotate.d/debian-init-cron <<'EOF'
+/var/log/debian-init-cron/*.log {
+    weekly
+    rotate 4
+    compress
+    missingok
+    notifempty
+    create 0644 root root
+}
+EOF
+
+    chmod 644 "$CRON_UPDATE_FILE" "$CRON_LOGROTATE_FILE"
+
+    if command -v systemctl &> /dev/null && systemctl is-active --quiet cron 2>/dev/null; then
+        systemctl restart cron
+        success "定时任务已配置并已重启 cron 服务。"
+    elif pgrep cron >/dev/null 2>&1; then
+        service cron restart 2>/dev/null
+        success "定时任务已配置。"
+    else
+        success "定时任务已写入 /etc/cron.d/。"
+    fi
+
+    info "执行时间:"
+    info "  - 系统更新: 每周日 04:00 (避开业务高峰)"
+    info "  - 日志清理: 每日   03:30 (低峰时段)"
+    info "日志路径: /var/log/debian-init-cron/"
+    cron_show_status
+}
+
+remove_cron() {
+    echo ""
+    echo -e "${YELLOW}警告: 将删除 debian-init 配置的所有定时任务${NC}"
+    read -r -p "确认删除? [y/N]: " CONFIRM
+    [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ] && { info "已取消。"; return 0; }
+
+    [ -f "$CRON_UPDATE_FILE" ] && mv "$CRON_UPDATE_FILE" "${CRON_BAK_DIR}/update-$(date +%Y%m%d)"
+    [ -f "$CRON_LOGROTATE_FILE" ] && mv "$CRON_LOGROTATE_FILE" "${CRON_BAK_DIR}/logrotate-$(date +%Y%m%d)"
+    rm -f /etc/logrotate.d/debian-init-cron
+
+    if command -v systemctl &> /dev/null; then
+        systemctl restart cron 2>/dev/null
+    fi
+    success "定时任务已删除，已备份到 ${CRON_BAK_DIR}"
+}
+
+system_info_summary() {
+    local NC='\033[0m'
+
+    echo ""
+    echo -e "${GREEN}╔══════════════════════════════════════════════════════╗${NC}"
+    echo -e "${GREEN}║             系统信息摘要 (System Information)         ║${NC}"
+    echo -e "${GREEN}╚══════════════════════════════════════════════════════╝${NC}"
+
+    echo -e "\n${YELLOW}── 系统基础信息 ──${NC}"
+    echo -e "  主机名:        $(hostname)"
+    echo -e "  内核版本:      $(uname -r)"
+    echo -e "  系统架构:      $(uname -m)"
+    echo -e "  Debian 版本:   $(grep '^VERSION=' /etc/os-release | cut -d= -f2 | tr -d '\"')"
+    echo -e "  当前时间:      $(date '+%Y-%m-%d %H:%M:%S')"
+    echo -e "  系统运行时长:  $(uptime -p 2>/dev/null || uptime | sed 's/^.*up //' | sed 's/, *[0-9] *user.*//')"
+
+    echo -e "\n${YELLOW}── CPU 信息 ──${NC}"
+    local CPU_MODEL
+    CPU_MODEL=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^[[:space:]]*//')
+    local CPU_CORES
+    CPU_CORES=$(grep -c '^processor' /proc/cpuinfo)
+    local CPU_LOAD
+    CPU_LOAD=$(awk '{printf "%.2f", $1}' /proc/loadavg)
+    echo -e "  处理器型号:    ${CPU_MODEL}"
+    echo -e "  核心数:        ${CPU_CORES}"
+    echo -e "  1分钟负载:     ${CPU_LOAD}"
+
+    echo -e "\n${YELLOW}── 内存信息 ──${NC}"
+    local MEM_TOTAL MEM_USED MEM_FREE MEM_AVAIL MEM_PERCENT
+    MEM_TOTAL=$(free -m | awk '/^Mem:/ {print $2}')
+    MEM_USED=$(free -m | awk '/^Mem:/ {print $3}')
+    MEM_AVAIL=$(free -m | awk '/^Mem:/ {print $7}')
+    MEM_PERCENT=$(awk "BEGIN {printf \"%.1f\", ${MEM_USED}/${MEM_TOTAL}*100}")
+    echo -e "  总内存:        ${MEM_TOTAL} MB"
+    echo -e "  已使用:        ${MEM_USED} MB  (${MEM_PERCENT}%)"
+    echo -e "  可用:          ${MEM_AVAIL} MB"
+
+    echo -e "\n${YELLOW}── 磁盘信息 ──${NC}"
+    df -h --output=source,size,used,avail,pcent,target 2>/dev/null | grep -E '^/dev' | while read -r line; do
+        echo -e "  ${line}"
+    done
+
+    echo -e "\n${YELLOW}── 网络接口信息 ──${NC}"
+    ip -o -4 addr show 2>/dev/null | awk '{print "  "$2": "$4}' | grep -v "lo"
+
+    echo -e "\n${YELLOW}── IP 地址 ──${NC}"
+    local INTERNAL_IP
+    INTERNAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+    [ -z "$INTERNAL_IP" ] && INTERNAL_IP=$(ip route get 1 2>/dev/null | awk '{print $7;exit}')
+    echo -e "  内网 IP:       ${INTERNAL_IP:-未获取}"
+
+    info "正在获取公网 IP..."
+    local PUBLIC_IP
+    PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || \
+                curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || \
+                curl -fsS --max-time 5 https://ip.sb 2>/dev/null)
+    if [ -n "$PUBLIC_IP" ]; then
+        echo -e "  公网 IP:       ${GREEN}${PUBLIC_IP}${NC}"
+    else
+        echo -e "  公网 IP:       ${YELLOW}获取失败 (网络不可达)${NC}"
+    fi
+
+    echo -e "\n${YELLOW}── 网络流量统计 (RX/TX MB) ──${NC}"
+    cat /proc/net/dev 2>/dev/null | tail -n +3 | while read -r line; do
+        local IFACE=$(echo "$line" | cut -d: -f1 | sed 's/^[[:space:]]*//')
+        local RX=$(echo "$line" | awk '{print $2}')
+        local TX=$(echo "$line" | awk '{print $10}')
+        [ "$IFACE" = "lo" ] && continue
+        [ -z "$IFACE" ] && continue
+        local RX_MB=$(awk "BEGIN {printf \"%.2f\", $RX/1024/1024}")
+        local TX_MB=$(awk "BEGIN {printf \"%.2f\", $TX/1024/1024}")
+        echo -e "  ${IFACE}:  RX=${RX_MB}MB  TX=${TX_MB}MB"
+    done
+
+    echo -e "\n${YELLOW}── Swap 信息 ──${NC}"
+    local SWAP_TOTAL SWAP_USED
+    SWAP_TOTAL=$(free -m | awk '/^Swap:/ {print $2}')
+    SWAP_USED=$(free -m | awk '/^Swap:/ {print $3}')
+    echo -e "  Swap 总大小:   ${SWAP_TOTAL} MB"
+    echo -e "  Swap 已使用:   ${SWAP_USED} MB"
+
+    echo -e "\n${YELLOW}── 系统服务状态 ──${NC}"
+    for SVC in ssh ufw fail2ban cron unattended-upgrades; do
+        if systemctl list-unit-files 2>/dev/null | grep -q "^${SVC}.service"; then
+            if systemctl is-active --quiet "${SVC}.service" 2>/dev/null; then
+                echo -e "  ${SVC}:  ${GREEN}运行中${NC}"
+            else
+                echo -e "  ${SVC}:  ${YELLOW}已停止${NC}"
+            fi
+        else
+            echo -e "  ${SVC}:  ${RED}未安装${NC}"
+        fi
+    done
+
+    echo -e "\n${GREEN}═══════════════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+# --- 监控与运维子菜单 ---
+maintenance_menu() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       监控与运维${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 监控工具包        - 安装/卸载 htop/iotop/iftop/ncdu/tmux"
+        echo -e "  ${YELLOW}2${NC}) 定时任务配置      - 系统更新/日志清理 cron"
+        echo -e "  ${YELLOW}3${NC}) 系统信息摘要      - CPU/内存/磁盘/网络/IP 全览"
+        echo -e "  ${YELLOW}0${NC}) 返回主菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-3/0]: " MAINT_CHOICE
+
+        case "${MAINT_CHOICE}" in
+            1)
+                while true; do
+                    monitor_tools_status
+                    echo -e "  ${YELLOW}a${NC}) 安装缺失工具"
+                    echo -e "  ${YELLOW}b${NC}) 卸载所有工具"
+                    echo -e "  ${YELLOW}0${NC}) 返回"
+                    read -r -p "请选择 [a/b/0]: " MT_OPT
+                    case "${MT_OPT}" in
+                        a|A) install_monitor_tools ;;
+                        b|B) uninstall_monitor_tools ;;
+                        0) break ;;
+                        *) warn "无效输入。" ;;
+                    esac
+                done
+                ;;
+            2)
+                while true; do
+                    cron_show_status
+                    echo -e "  ${YELLOW}a${NC}) 配置定时任务"
+                    echo -e "  ${YELLOW}b${NC}) 删除定时任务"
+                    echo -e "  ${YELLOW}0${NC}) 返回"
+                    read -r -p "请选择 [a/b/0]: " CR_OPT
+                    case "${CR_OPT}" in
+                        a|A) configure_cron ;;
+                        b|B) remove_cron ;;
+                        0) break ;;
+                        *) warn "无效输入。" ;;
+                    esac
+                done
+                ;;
+            3)
+                system_info_summary
+                ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${MAINT_CHOICE}'，请重新选择。" ;;
+        esac
+    done
+}
+
 # --- 收集安全加固各项状态 ---
 gather_security_status() {
     SEC_NAMES[1]="UFW 防火墙"
@@ -2051,6 +2374,7 @@ show_menu() {
     echo -e "  ${YELLOW}2${NC}) 系统基础配置            - 时区 / Locale / 主机名 / Swap"
     echo -e "  ${YELLOW}3${NC}) 安全加固                - UFW / Fail2Ban / SSH密钥 / 自动更新"
     echo -e "  ${YELLOW}4${NC}) 性能优化                - BBR / sysctl / journald"
+    echo -e "  ${YELLOW}5${NC}) 监控与运维              - 工具包 / 定时任务 / 系统摘要"
     echo -e "  ${YELLOW}0${NC}) 退出脚本"
     echo -e "${GREEN}============================================${NC}"
 }
@@ -2061,7 +2385,7 @@ main() {
 
     while true; do
         show_menu
-        read -r -p "请输入选项数字 [0-4]: " CHOICE
+        read -r -p "请输入选项数字 [0-5]: " CHOICE
 
         case "${CHOICE}" in
             1)
@@ -2076,12 +2400,15 @@ main() {
             4)
                 performance_menu
                 ;;
+            5)
+                maintenance_menu
+                ;;
             0)
                 info "用户选择退出，脚本结束。"
                 exit 0
                 ;;
             *)
-                warn "无效输入 '${CHOICE}'，请输入 0-4 之间的数字。"
+                warn "无效输入 '${CHOICE}'，请输入 0-5 之间的数字。"
                 continue
                 ;;
         esac
