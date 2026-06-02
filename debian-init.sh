@@ -1571,12 +1571,43 @@ tune_journald() {
 
     [ -f "$JOURNALD_CONF" ] && cp "$JOURNALD_CONF" "$JOURNALD_BAK"
 
-    mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+    mkdir -p /etc/systemd/journald.conf.d
+
+    # 询问用户选择存储模式
+    # persistent: 日志写入 /var/log/journal，重启后保留 (会占用磁盘空间)
+    # auto:       跟随系统默认行为 (如果 /var/log/journal 存在则持久化)
+    # volatile:   日志仅写入内存 (/run/log/journal)，重启后丢失 (不占磁盘)
+    local CURRENT_STORAGE
+    CURRENT_STORAGE=$(grep "^Storage=" /etc/systemd/journald.conf 2>/dev/null | head -1 | cut -d= -f2)
+    [ -z "$CURRENT_STORAGE" ] && CURRENT_STORAGE="auto (系统默认)"
+
+    echo ""
+    echo -e "${YELLOW}选择日志存储模式:${NC}"
+    echo -e "  1) persistent - 持久化存储 (重启保留，占用磁盘)"
+    echo -e "  2) auto       - 跟随系统默认"
+    echo -e "  3) volatile   - 仅内存存储 (重启丢失，不占磁盘)"
+    read -r -p "请选择 [1-3，默认 1=persistent]: " STORAGE_CHOICE
+
+    local STORAGE_VALUE="persistent"
+    case "${STORAGE_CHOICE}" in
+        2) STORAGE_VALUE="auto" ;;
+        3) STORAGE_VALUE="volatile" ;;
+        1|"") STORAGE_VALUE="persistent" ;;
+        *)
+            warn "无效输入，使用默认 persistent"
+            STORAGE_VALUE="persistent"
+            ;;
+    esac
+
+    # 仅当选择 persistent 时才创建持久化目录
+    if [ "$STORAGE_VALUE" = "persistent" ]; then
+        mkdir -p /var/log/journal
+    fi
 
     cat > "$JOURNALD_CONF" <<EOF
 [Journal]
-# 启用持久化存储 (日志写入 /var/log/journal 而非仅在内存)
-Storage=persistent
+# 日志存储模式: ${STORAGE_VALUE} (用户选定)
+Storage=${STORAGE_VALUE}
 
 # === 容量限制 (按大小清理) ===
 # 日志总大小上限 200M，超过则自动删除最老的归档文件
@@ -1598,6 +1629,7 @@ EOF
     sleep 1
     if systemctl is-active --quiet systemd-journald; then
         success "journald 已调优:"
+        info "  • 存储模式: ${STORAGE_VALUE}"
         info "  • 容量上限: 200M (单文件 50M)"
         info "  • 日志保留期: 2 周 (MaxRetentionSec)"
         info "  • 文件轮转: 每 1 周生成新文件 (MaxFileSec)"
