@@ -63,6 +63,298 @@ configure_root_ssh() {
     fi
 }
 
+# --- 系统基础配置 ---
+
+# 时区设置
+set_timezone() {
+    info "开始配置系统时区..."
+
+    echo ""
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "${GREEN}       时区设置${NC}"
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "  1) 上海  (Asia/Shanghai)    UTC+8  中国标准时间"
+    echo -e "  2) 东京  (Asia/Tokyo)       UTC+9  日本标准时间"
+    echo -e "  3) 新加坡 (Asia/Singapore)   UTC+8  新加坡标准时间"
+    echo -e "  4) 首尔  (Asia/Seoul)       UTC+9  韩国标准时间"
+    echo -e "  5) 纽约  (America/New_York)  UTC-5  美国东部时间"
+    echo -e "  6) 伦敦  (Europe/London)     UTC+0  格林威治时间"
+    echo -e "  C) 手动输入 IANA 时区名称"
+    echo -e "  0) 返回上级菜单"
+    echo -e "${GREEN}----------------------------------------${NC}"
+
+    read -r -p "请选择 [1-6/C/0]: " TZ_CHOICE
+
+    local TARGET_TZ=""
+    case "${TZ_CHOICE}" in
+        1) TARGET_TZ="Asia/Shanghai" ;;
+        2) TARGET_TZ="Asia/Tokyo" ;;
+        3) TARGET_TZ="Asia/Singapore" ;;
+        4) TARGET_TZ="Asia/Seoul" ;;
+        5) TARGET_TZ="America/New_York" ;;
+        6) TARGET_TZ="Europe/London" ;;
+        C|c)
+            echo ""
+            read -r -p "请输入 IANA 时区名称 (例如 Asia/Shanghai): " CUSTOM_TZ
+            if [ -f "/usr/share/zoneinfo/${CUSTOM_TZ}" ]; then
+                TARGET_TZ="$CUSTOM_TZ"
+            else
+                error "无效的时区名称 '${CUSTOM_TZ}'，请检查拼写。"
+                return 1
+            fi
+            ;;
+        0)
+            info "已取消时区设置。"
+            return 0
+            ;;
+        *)
+            warn "无效输入，已取消时区设置。"
+            return 1
+            ;;
+    esac
+
+    local CURRENT_TZ
+    CURRENT_TZ=$(timedatectl show --property=Timezone --value 2>/dev/null)
+    if [ "$CURRENT_TZ" = "$TARGET_TZ" ]; then
+        success "当前时区已为 ${TARGET_TZ}，无需更改。"
+        return 0
+    fi
+
+    timedatectl set-timezone "$TARGET_TZ"
+    if [ $? -eq 0 ]; then
+        success "时区已设置为: ${TARGET_TZ}"
+    else
+        error "时区设置失败。"
+        return 1
+    fi
+}
+
+# Locale 配置
+configure_locale() {
+    info "开始配置系统 Locale..."
+
+    local LOCALE_FILE="/etc/locale.gen"
+
+    if [ ! -f "$LOCALE_FILE" ]; then
+        error "未找到 ${LOCALE_FILE} 文件，请确认系统为 Debian/Ubuntu。"
+        return 1
+    fi
+
+    cp "$LOCALE_FILE" "${LOCALE_FILE}.bak"
+    info "已备份原始 Locale 配置至: ${LOCALE_FILE}.bak"
+
+    echo ""
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "${GREEN}       Locale 配置${NC}"
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "  1) zh_CN.UTF-8    (中文简体)"
+    echo -e "  2) en_US.UTF-8    (英文美国)"
+    echo -e "  3) zh_CN + en_US  (中文 + 英文)"
+    echo -e "  0) 返回上级菜单"
+    echo -e "${GREEN}----------------------------------------${NC}"
+
+    read -r -p "请选择 [1-3/0]: " LOC_CHOICE
+
+    local LOCALES=()
+    local DEFAULT_LOCALE=""
+    case "${LOC_CHOICE}" in
+        1)
+            LOCALES=("zh_CN.UTF-8")
+            DEFAULT_LOCALE="zh_CN.UTF-8"
+            ;;
+        2)
+            LOCALES=("en_US.UTF-8")
+            DEFAULT_LOCALE="en_US.UTF-8"
+            ;;
+        3)
+            LOCALES=("zh_CN.UTF-8" "en_US.UTF-8")
+            DEFAULT_LOCALE="zh_CN.UTF-8"
+            ;;
+        0)
+            info "已取消 Locale 配置。"
+            return 0
+            ;;
+        *)
+            warn "无效输入，已取消 Locale 配置。"
+            return 1
+            ;;
+    esac
+
+    for LOC in "${LOCALES[@]}"; do
+        if grep -q "^# ${LOC}" "$LOCALE_FILE"; then
+            sed -i "s/^# ${LOC}/${LOC}/" "$LOCALE_FILE"
+            info "已启用 Locale: ${LOC}"
+        elif grep -q "^${LOC}" "$LOCALE_FILE"; then
+            info "Locale ${LOC} 已经启用。"
+        else
+            echo "${LOC} UTF-8" >> "$LOCALE_FILE"
+            info "已添加并启用 Locale: ${LOC}"
+        fi
+    done
+
+    locale-gen
+    if [ $? -ne 0 ]; then
+        error "locale-gen 执行失败，正在恢复备份..."
+        cp "${LOCALE_FILE}.bak" "$LOCALE_FILE"
+        locale-gen
+        return 1
+    fi
+
+    update-locale LANG="${DEFAULT_LOCALE}"
+    if [ $? -eq 0 ]; then
+        success "Locale 配置完成，默认语言: ${DEFAULT_LOCALE}"
+    else
+        error "update-locale 执行失败。"
+        return 1
+    fi
+}
+
+# 主机名修改
+set_hostname() {
+    info "开始修改主机名..."
+
+    local CURRENT_HOSTNAME
+    CURRENT_HOSTNAME=$(hostname)
+    info "当前主机名: ${CURRENT_HOSTNAME}"
+
+    echo ""
+    read -r -p "请输入新的主机名 (留空则取消): " NEW_HOSTNAME
+
+    if [ -z "$NEW_HOSTNAME" ]; then
+        info "已取消主机名修改。"
+        return 0
+    fi
+
+    if ! [[ "$NEW_HOSTNAME" =~ ^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?$ ]]; then
+        error "主机名格式无效，只允许字母、数字和连字符，且不能以连字符开头或结尾。"
+        return 1
+    fi
+
+    if [ "$NEW_HOSTNAME" = "$CURRENT_HOSTNAME" ]; then
+        success "新主机名与当前一致，无需更改。"
+        return 0
+    fi
+
+    hostnamectl set-hostname "$NEW_HOSTNAME"
+    if [ $? -ne 0 ]; then
+        error "hostnamectl 设置失败。"
+        return 1
+    fi
+
+    if grep -q "127.0.1.1" /etc/hosts; then
+        sed -i "s/127.0.1.1.*/127.0.1.1\t${NEW_HOSTNAME}/" /etc/hosts
+    else
+        echo -e "127.0.1.1\t${NEW_HOSTNAME}" >> /etc/hosts
+    fi
+    info "已更新 /etc/hosts 中的主机名映射。"
+
+    success "主机名已修改为: ${NEW_HOSTNAME}"
+}
+
+# Swap 管理
+manage_swap() {
+    info "开始检查 Swap 状态..."
+
+    local SWAP_TOTAL
+    SWAP_TOTAL=$(free -m | awk '/Swap:/ {print $2}')
+    info "当前 Swap 大小: ${SWAP_TOTAL}MB"
+
+    echo ""
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "${GREEN}       Swap 管理${NC}"
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "  1) 创建/扩容 Swap 文件 (默认 2GB)"
+    echo -e "  2) 自定义大小创建 Swap 文件"
+    echo -e "  3) 移除所有 Swap 文件"
+    echo -e "  0) 返回上级菜单"
+    echo -e "${GREEN}----------------------------------------${NC}"
+
+    read -r -p "请选择 [1-3/0]: " SWAP_CHOICE
+
+    local SWAP_FILE="/swapfile"
+    local SWAP_SIZE=""
+
+    case "${SWAP_CHOICE}" in
+        1) SWAP_SIZE="2048" ;;
+        2)
+            echo ""
+            read -r -p "请输入 Swap 文件大小 (单位 MB): " SWAP_SIZE
+            if ! [[ "$SWAP_SIZE" =~ ^[0-9]+$ ]] || [ "$SWAP_SIZE" -le 0 ]; then
+                error "无效的大小值，请输入正整数 (MB)。"
+                return 1
+            fi
+            ;;
+        3)
+            swapoff -a 2>/dev/null
+            sed -i '/swapfile/d' /etc/fstab
+            sed -i '/swap.img/d' /etc/fstab
+            rm -f /swapfile /swap.img
+            success "Swap 文件已移除。"
+            free -m | awk '/Swap:/ {print "当前 Swap 大小: "$2"MB"}'
+            return 0
+            ;;
+        0)
+            info "已取消 Swap 管理。"
+            return 0
+            ;;
+        *)
+            warn "无效输入，已取消。"
+            return 1
+            ;;
+    esac
+
+    swapoff -a 2>/dev/null
+    sed -i '/swapfile/d' /etc/fstab
+    sed -i '/swap.img/d' /etc/fstab
+    rm -f /swapfile /swap.img
+
+    info "正在创建 ${SWAP_SIZE}MB Swap 文件..."
+    dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$SWAP_SIZE" status=progress 2>/dev/null
+    if [ $? -ne 0 ]; then
+        error "Swap 文件创建失败。"
+        return 1
+    fi
+
+    chmod 600 "$SWAP_FILE"
+    mkswap "$SWAP_FILE"
+    swapon "$SWAP_FILE"
+
+    if ! grep -q "$SWAP_FILE" /etc/fstab; then
+        echo "${SWAP_FILE} none swap sw 0 0" >> /etc/fstab
+    fi
+
+    local NEW_SWAP
+    NEW_SWAP=$(free -m | awk '/Swap:/ {print $2}')
+    success "Swap 文件创建成功，当前 Swap 大小: ${NEW_SWAP}MB"
+}
+
+# --- 系统基础配置子菜单 ---
+system_basic_menu() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       系统基础配置${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 时区设置      - 设置系统时区"
+        echo -e "  ${YELLOW}2${NC}) Locale 配置   - 配置系统语言环境"
+        echo -e "  ${YELLOW}3${NC}) 主机名修改    - 修改系统主机名"
+        echo -e "  ${YELLOW}4${NC}) Swap 管理     - 创建/扩容/移除 Swap"
+        echo -e "  ${YELLOW}0${NC}) 返回主菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-4/0]: " SUB_CHOICE
+
+        case "${SUB_CHOICE}" in
+            1) set_timezone ;;
+            2) configure_locale ;;
+            3) set_hostname ;;
+            4) manage_swap ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${SUB_CHOICE}'，请重新选择。" ;;
+        esac
+    done
+}
+
 # --- 2. 更换软件源为国内镜像 ---
 
 # 预设镜像源配置  (序号:名称:域名:地区)
@@ -375,6 +667,35 @@ fix_service_command() {
     fi
 }
 
+# --- 初始化配置子菜单 ---
+init_config_menu() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       初始化配置${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 配置Root SSH登录        - 允许Root通过SSH远程登录"
+        echo -e "  ${YELLOW}2${NC}) 更换软件源为国内镜像    - 支持清华/中科大/阿里/华为等多源选择"
+        echo -e "  ${YELLOW}3${NC}) 安装常用工具            - sudo, net-tools, curl 等"
+        echo -e "  ${YELLOW}4${NC}) 修复service命令问题     - 安装 sysvinit-utils 并修复 PATH"
+        echo -e "  ${YELLOW}5${NC}) 一键执行全部            - 依次执行以上 1-4 项全部操作"
+        echo -e "  ${YELLOW}0${NC}) 返回主菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-5/0]: " SUB_CHOICE
+
+        case "${SUB_CHOICE}" in
+            1) configure_root_ssh ;;
+            2) update_software_sources ;;
+            3) install_common_tools ;;
+            4) fix_service_command ;;
+            5) run_all ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${SUB_CHOICE}'，请重新选择。" ;;
+        esac
+    done
+}
+
 # --- 一键执行全部操作 ---
 run_all() {
     install_common_tools
@@ -389,11 +710,8 @@ show_menu() {
     echo -e "${GREEN}============================================${NC}"
     echo -e "${GREEN}       Debian 系统初始化脚本  v1.0${NC}"
     echo -e "${GREEN}============================================${NC}"
-    echo -e "  ${YELLOW}1${NC}) 配置Root SSH登录        - 允许Root通过SSH远程登录"
-    echo -e "  ${YELLOW}2${NC}) 更换软件源为国内镜像    - 支持清华/中科大/阿里/华为等多源选择"
-    echo -e "  ${YELLOW}3${NC}) 安装常用工具            - sudo, net-tools, curl 等"
-    echo -e "  ${YELLOW}4${NC}) 修复service命令问题     - 安装 sysvinit-utils 并修复 PATH"
-    echo -e "  ${YELLOW}5${NC}) 一键执行全部            - 依次执行以上 1-4 项全部操作"
+    echo -e "  ${YELLOW}1${NC}) 初始化配置              - Root SSH / 软件源 / 常用工具 / service修复"
+    echo -e "  ${YELLOW}2${NC}) 系统基础配置            - 时区 / Locale / 主机名 / Swap"
     echo -e "  ${YELLOW}0${NC}) 退出脚本"
     echo -e "${GREEN}============================================${NC}"
 }
@@ -404,30 +722,21 @@ main() {
 
     while true; do
         show_menu
-        read -r -p "请输入选项数字 [0-5]: " CHOICE
+        read -r -p "请输入选项数字 [0-2]: " CHOICE
 
         case "${CHOICE}" in
             1)
-                configure_root_ssh
+                init_config_menu
                 ;;
             2)
-                update_software_sources
-                ;;
-            3)
-                install_common_tools
-                ;;
-            4)
-                fix_service_command
-                ;;
-            5)
-                run_all
+                system_basic_menu
                 ;;
             0)
                 info "用户选择退出，脚本结束。"
                 exit 0
                 ;;
             *)
-                warn "无效输入 '${CHOICE}'，请输入 0-5 之间的数字。"
+                warn "无效输入 '${CHOICE}'，请输入 0-2 之间的数字。"
                 continue
                 ;;
         esac
