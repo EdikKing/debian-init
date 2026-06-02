@@ -388,6 +388,268 @@ system_basic_menu() {
     done
 }
 
+# --- 安全加固 ---
+
+# 1. UFW 防火墙配置
+configure_ufw() {
+    info "开始配置 UFW 防火墙..."
+
+    if ! command -v ufw &> /dev/null; then
+        info "UFW 未安装，正在安装..."
+        apt-get install -y ufw
+        if [ $? -ne 0 ]; then
+            error "UFW 安装失败。"
+            return 1
+        fi
+    fi
+
+    ufw --force reset 2>/dev/null
+    info "已重置 UFW 规则至默认状态。"
+
+    ufw default deny incoming
+    ufw default allow outgoing
+    info "默认策略: 拒绝入站 / 允许出站。"
+
+    ufw allow 22/tcp comment 'SSH'
+    ufw allow 80/tcp comment 'HTTP'
+    ufw allow 443/tcp comment 'HTTPS'
+    info "已放行端口: TCP 22 (SSH), 80 (HTTP), 443 (HTTPS)"
+
+    ufw --force enable
+    if [ $? -eq 0 ]; then
+        systemctl enable ufw 2>/dev/null
+        success "UFW 防火墙已启用并设为开机自启。"
+        info "当前 UFW 状态:"
+        ufw status verbose
+    else
+        error "UFW 启用失败。"
+        return 1
+    fi
+}
+
+# 2. Fail2Ban 安全防护
+configure_fail2ban() {
+    info "开始配置 Fail2Ban..."
+
+    if ! command -v fail2ban-client &> /dev/null; then
+        info "Fail2Ban 未安装，正在安装..."
+        apt-get install -y fail2ban
+        if [ $? -ne 0 ]; then
+            error "Fail2Ban 安装失败。"
+            return 1
+        fi
+    fi
+
+    local JAIL_LOCAL="/etc/fail2ban/jail.local"
+
+    if [ ! -f "$JAIL_LOCAL" ]; then
+        cat > "$JAIL_LOCAL" <<'EOF'
+[DEFAULT]
+bantime   = 10m
+findtime  = 5m
+maxretry  = 5
+banaction = ufw
+ignoreip  = 127.0.0.1/8 ::1
+
+[sshd]
+enabled   = true
+port      = ssh
+filter    = sshd
+logpath   = %(sshd_log)s
+backend   = %(sshd_backend)s
+maxretry  = 5
+EOF
+        info "已创建 Fail2Ban 配置文件: ${JAIL_LOCAL}"
+    else
+        info "Fail2Ban 配置文件已存在，跳过创建。"
+    fi
+
+    systemctl restart fail2ban
+    if systemctl is-active --quiet fail2ban; then
+        systemctl enable fail2ban 2>/dev/null
+        success "Fail2Ban 已启动并设为开机自启。"
+        info "SSH 防护规则: 5分钟内失败5次则封锁10分钟。"
+        fail2ban-client status sshd 2>/dev/null || true
+    else
+        error "Fail2Ban 启动失败。"
+        return 1
+    fi
+}
+
+# 3. SSH 密钥登录强化
+setup_ssh_key() {
+    info "开始配置 SSH 密钥登录..."
+
+    local SSH_DIR="$HOME/.ssh"
+    local AUTH_FILE="${SSH_DIR}/authorized_keys"
+
+    echo ""
+    read -r -p "请输入 GitHub 用户名以获取公钥 (留空则取消): " GITHUB_USER
+
+    if [ -z "$GITHUB_USER" ]; then
+        info "已取消 SSH 密钥配置。"
+        return 0
+    fi
+
+    if ! [[ "$GITHUB_USER" =~ ^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?$ ]]; then
+        error "GitHub 用户名格式无效。"
+        return 1
+    fi
+
+    if ! command -v curl &> /dev/null; then
+        info "curl 未安装，正在安装..."
+        apt-get install -y curl
+    fi
+
+    info "正在从 GitHub 获取用户 ${GITHUB_USER} 的公钥..."
+    local PUBKEY
+    PUBKEY=$(curl -fsS "https://github.com/${GITHUB_USER}.keys" 2>&1)
+    local CURL_RC=$?
+
+    if [ $CURL_RC -ne 0 ] || [ -z "$PUBKEY" ]; then
+        error "获取公钥失败，请确认 GitHub 用户名 '${GITHUB_USER}' 是否正确，以及网络是否可达。"
+        return 1
+    fi
+
+    mkdir -p "$SSH_DIR"
+    echo "$PUBKEY" > "$AUTH_FILE"
+
+    chmod 700 "$SSH_DIR"
+    chmod 600 "$AUTH_FILE"
+
+    local KEY_COUNT
+    KEY_COUNT=$(echo "$PUBKEY" | grep -c "^ssh-")
+    success "已成功写入 ${KEY_COUNT} 个公钥至 ${AUTH_FILE}"
+    info ".ssh 目录权限: 700 / authorized_keys 权限: 600"
+
+    local SSH_CONFIG="/etc/ssh/sshd_config"
+
+    sed -i -E \
+        -e 's/^[[:space:]]*#?[[:space:]]*(PasswordAuthentication).*/PasswordAuthentication no/' \
+        -e 's/^[[:space:]]*#?[[:space:]]*(ChallengeResponseAuthentication).*/ChallengeResponseAuthentication no/' \
+        -e 's/^[[:space:]]*#?[[:space:]]*(PubkeyAuthentication).*/PubkeyAuthentication yes/' \
+        "$SSH_CONFIG"
+
+    if ! grep -q "^PasswordAuthentication" "$SSH_CONFIG"; then
+        echo "PasswordAuthentication no" >> "$SSH_CONFIG"
+    fi
+    if ! grep -q "^PubkeyAuthentication" "$SSH_CONFIG"; then
+        echo "PubkeyAuthentication yes" >> "$SSH_CONFIG"
+    fi
+
+    info "已修改 SSH 配置: 禁用密码登录，启用密钥登录。"
+
+    systemctl restart ssh
+    if systemctl is-active --quiet ssh; then
+        success "SSH 密钥登录配置完成，服务已重启。"
+    else
+        error "SSH 服务重启失败，请立即检查配置！"
+        return 1
+    fi
+}
+
+# 4. 自动安全更新
+configure_auto_updates() {
+    info "开始配置自动安全更新..."
+
+    apt-get install -y unattended-upgrades apt-listchanges
+    if [ $? -ne 0 ]; then
+        error "unattended-upgrades 安装失败。"
+        return 1
+    fi
+
+    local AUTO_FILE="/etc/apt/apt.conf.d/20auto-upgrades"
+    cat > "$AUTO_FILE" <<EOF
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+APT::Periodic::Download-Upgradeable-Packages "1";
+EOF
+    info "已配置 APT 周期性自动更新。"
+
+    local UA_CONF="/etc/apt/apt.conf.d/50unattended-upgrades"
+    if [ -f "$UA_CONF" ]; then
+        if grep -q '^\/\/.*"${distro_id}:${distro_codename}-security"' "$UA_CONF"; then
+            sed -i 's|^//.*"\${distro_id}:\${distro_codename}-security".*|        "\${distro_id}:\${distro_codename}-security";|' "$UA_CONF"
+            info "已启用安全更新源。"
+        fi
+        if grep -q '^\/\/.*"${distro_id}:${distro_codename}-updates"' "$UA_CONF"; then
+            sed -i 's|^//.*"\${distro_id}:\${distro_codename}-updates".*|        "\${distro_id}:\${distro_codename}-updates";|' "$UA_CONF"
+            info "已启用常规更新源。"
+        fi
+        if grep -q '^\/\/Unattended-Upgrade::Mail "' "$UA_CONF"; then
+            sed -i 's|^//Unattended-Upgrade::Mail ".*|Unattended-Upgrade::Mail "root";|' "$UA_CONF"
+            info "已配置更新通知发送至 root。"
+        fi
+    fi
+
+    if unattended-upgrades --dry-run --debug 2>/dev/null | head -5; then
+        success "自动安全更新配置完成。"
+        info "系统将每日自动检查并安装安全更新。"
+    else
+        success "自动安全更新已配置。"
+    fi
+}
+
+# 5. 禁用 root 密码登录
+disable_root_passwd() {
+    info "开始禁用 root 密码登录..."
+
+    local SSH_CONFIG="/etc/ssh/sshd_config"
+
+    sed -i -E \
+        -e 's/^[[:space:]]*#?[[:space:]]*(PermitRootLogin).*/PermitRootLogin prohibit-password/' \
+        "$SSH_CONFIG"
+
+    if ! grep -q "^PermitRootLogin" "$SSH_CONFIG"; then
+        echo "PermitRootLogin prohibit-password" >> "$SSH_CONFIG"
+    fi
+
+    local CURRENT_VALUE
+    CURRENT_VALUE=$(grep "^PermitRootLogin" "$SSH_CONFIG")
+    info "当前 SSH 配置: ${CURRENT_VALUE}"
+
+    systemctl restart ssh
+    if systemctl is-active --quiet ssh; then
+        success "Root 密码登录已禁用，仅允许密钥登录。"
+    else
+        error "SSH 服务重启失败，正在恢复..."
+        sed -i "s/^PermitRootLogin.*/PermitRootLogin yes/" "$SSH_CONFIG"
+        systemctl restart ssh
+        error "配置已回滚，SSH 服务已恢复。"
+        return 1
+    fi
+}
+
+# --- 安全加固子菜单 ---
+security_menu() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       安全加固${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) UFW 防火墙          - 安装配置防火墙，放行 22/80/443"
+        echo -e "  ${YELLOW}2${NC}) Fail2Ban 防护        - SSH 暴力破解防护 (5次/5分钟)"
+        echo -e "  ${YELLOW}3${NC}) SSH 密钥登录         - 从 GitHub 获取公钥，禁用密码登录"
+        echo -e "  ${YELLOW}4${NC}) 自动安全更新         - 自动安装关键安全补丁"
+        echo -e "  ${YELLOW}5${NC}) 禁用 root 密码登录    - PermitRootLogin prohibit-password"
+        echo -e "  ${YELLOW}0${NC}) 返回主菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-5/0]: " SEC_CHOICE
+
+        case "${SEC_CHOICE}" in
+            1) configure_ufw ;;
+            2) configure_fail2ban ;;
+            3) setup_ssh_key ;;
+            4) configure_auto_updates ;;
+            5) disable_root_passwd ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${SEC_CHOICE}'，请重新选择。" ;;
+        esac
+    done
+}
+
 # --- 2. 更换软件源为国内镜像 ---
 
 # 预设镜像源配置  (序号:名称:域名:地区)
@@ -745,6 +1007,7 @@ show_menu() {
     echo -e "${GREEN}============================================${NC}"
     echo -e "  ${YELLOW}1${NC}) 初始化配置              - Root SSH / 软件源 / 常用工具 / service修复"
     echo -e "  ${YELLOW}2${NC}) 系统基础配置            - 时区 / Locale / 主机名 / Swap"
+    echo -e "  ${YELLOW}3${NC}) 安全加固                - UFW / Fail2Ban / SSH密钥 / 自动更新"
     echo -e "  ${YELLOW}0${NC}) 退出脚本"
     echo -e "${GREEN}============================================${NC}"
 }
@@ -755,7 +1018,7 @@ main() {
 
     while true; do
         show_menu
-        read -r -p "请输入选项数字 [0-2]: " CHOICE
+        read -r -p "请输入选项数字 [0-3]: " CHOICE
 
         case "${CHOICE}" in
             1)
@@ -764,12 +1027,15 @@ main() {
             2)
                 system_basic_menu
                 ;;
+            3)
+                security_menu
+                ;;
             0)
                 info "用户选择退出，脚本结束。"
                 exit 0
                 ;;
             *)
-                warn "无效输入 '${CHOICE}'，请输入 0-2 之间的数字。"
+                warn "无效输入 '${CHOICE}'，请输入 0-3 之间的数字。"
                 continue
                 ;;
         esac
