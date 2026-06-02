@@ -572,9 +572,45 @@ ufw_install_enable() {
     fi
 }
 
+ufw_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ UFW 防火墙状态 ══════════════${NC}"
+
+    if command -v ufw &> /dev/null; then
+        echo -e "  软件包:          ${GREEN}已安装${NC}"
+    else
+        echo -e "  软件包:          ${RED}未安装${NC}"
+    fi
+
+    if ufw status 2>/dev/null | grep -q "^Status: active"; then
+        echo -e "  防火墙状态:      ${GREEN}已激活${NC}"
+    else
+        echo -e "  防火墙状态:      ${YELLOW}未激活${NC}"
+    fi
+
+    if systemctl is-enabled --quiet ufw 2>/dev/null; then
+        echo -e "  开机自启:        ${GREEN}是${NC}"
+    else
+        echo -e "  开机自启:        ${YELLOW}否${NC}"
+    fi
+
+    local ALLOW_COUNT
+    ALLOW_COUNT=$(ufw status 2>/dev/null | grep -c "ALLOW" || echo 0)
+    echo -e "  放行规则数:      ${ALLOW_COUNT} 条"
+
+    local ALLOW_LIST
+    ALLOW_LIST=$(ufw status 2>/dev/null | grep "ALLOW" | head -3 | awk '{print $1}' | tr '\n' ' ')
+    if [ -n "$ALLOW_LIST" ]; then
+        echo -e "  已放行:          ${ALLOW_LIST}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
 configure_ufw() {
     while true; do
-        echo ""
+        ufw_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       UFW 防火墙管理${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -685,16 +721,27 @@ f2b_service_control() {
 
     while true; do
         echo ""
-        echo -e "${GREEN}----------------------------------------${NC}"
-        echo -e "${GREEN}       Fail2Ban 服务控制${NC}"
-        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}══════════════ Fail2Ban 服务控制状态 ══════════════${NC}"
 
-        local SVC_ACTIVE=""
-        local SVC_ENABLED=""
+        local SVC_ACTIVE
+        local SVC_ENABLED
         systemctl is-active --quiet fail2ban 2>/dev/null && SVC_ACTIVE="${GREEN}运行中${NC}" || SVC_ACTIVE="${RED}已停止${NC}"
         systemctl is-enabled --quiet fail2ban 2>/dev/null && SVC_ENABLED="${GREEN}是${NC}" || SVC_ENABLED="${YELLOW}否${NC}"
+        echo -e "  服务状态:        ${SVC_ACTIVE}"
+        echo -e "  开机自启:        ${SVC_ENABLED}"
 
-        echo -e "  状态: ${SVC_ACTIVE}    开机自启: ${SVC_ENABLED}"
+        if command -v fail2ban-client &> /dev/null && systemctl is-active --quiet fail2ban; then
+            local ACTIVE_JAILS
+            ACTIVE_JAILS=$(fail2ban-client status 2>/dev/null | grep "Jail list" | sed 's/.*://' | tr -d ' \t' || echo "无")
+            echo -e "  活跃 Jail:       ${ACTIVE_JAILS:-无}"
+        else
+            echo -e "  活跃 Jail:       ${YELLOW}无 (服务未运行)${NC}"
+        fi
+
+        echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       Fail2Ban 服务控制${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "  ${YELLOW}1${NC}) 启动服务"
         echo -e "  ${YELLOW}2${NC}) 停止服务"
