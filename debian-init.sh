@@ -787,6 +787,27 @@ f2b_config_management() {
 
     while true; do
         echo ""
+        echo -e "${GREEN}══════════════ Fail2Ban 配置状态 ══════════════${NC}"
+
+        if [ -f "$JAIL_LOCAL" ]; then
+            local CUR_BANTIME CUR_FINDTIME CUR_MAXRETRY
+            CUR_BANTIME=$(grep -oP '^bantime\s*=\s*\K.*' "$JAIL_LOCAL" 2>/dev/null | head -1 | tr -d ' ')
+            CUR_FINDTIME=$(grep -oP '^findtime\s*=\s*\K.*' "$JAIL_LOCAL" 2>/dev/null | head -1 | tr -d ' ')
+            CUR_MAXRETRY=$(grep -oP '^maxretry\s*=\s*\K.*' "$JAIL_LOCAL" 2>/dev/null | head -1 | tr -d ' ')
+            echo -e "  配置文件:        ${GREEN}已就位${NC}  (${JAIL_LOCAL})"
+            echo -e "  bantime:         ${CUR_BANTIME:-未设置}"
+            echo -e "  findtime:        ${CUR_FINDTIME:-未设置}"
+            echo -e "  maxretry:        ${CUR_MAXRETRY:-未设置}"
+        else
+            echo -e "  配置文件:        ${YELLOW}不存在${NC}"
+        fi
+
+        local BAK_COUNT
+        BAK_COUNT=$(ls -1 /etc/fail2ban/jail.local.bak* 2>/dev/null | wc -l || echo 0)
+        echo -e "  备份文件数:      ${BAK_COUNT} 个"
+
+        echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       Fail2Ban 配置管理${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -939,6 +960,34 @@ f2b_status_monitor() {
 configure_fail2ban() {
     while true; do
         echo ""
+        echo -e "${GREEN}══════════════ Fail2Ban 防护管理状态 ══════════════${NC}"
+
+        if command -v fail2ban-client &> /dev/null; then
+            echo -e "  软件包:          ${GREEN}已安装${NC}"
+        else
+            echo -e "  软件包:          ${RED}未安装${NC}"
+        fi
+
+        if systemctl is-active --quiet fail2ban 2>/dev/null; then
+            echo -e "  服务状态:        ${GREEN}运行中${NC}"
+        else
+            echo -e "  服务状态:        ${YELLOW}已停止${NC}"
+        fi
+
+        if [ -f /etc/fail2ban/jail.local ]; then
+            echo -e "  配置文件:        ${GREEN}已存在${NC}"
+        else
+            echo -e "  配置文件:        ${YELLOW}不存在${NC}"
+        fi
+
+        if command -v fail2ban-client &> /dev/null && systemctl is-active --quiet fail2ban 2>/dev/null; then
+            local JAIL_COUNT
+            JAIL_COUNT=$(fail2ban-client status 2>/dev/null | grep "Jail list" | sed 's/.*://' | tr ',' '\n' | grep -c '[a-z]' || echo 0)
+            echo -e "  活跃 Jail 数:    ${JAIL_COUNT}"
+        fi
+
+        echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       Fail2Ban 防护管理${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
