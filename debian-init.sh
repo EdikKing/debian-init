@@ -592,10 +592,9 @@ configure_ufw() {
     done
 }
 
-# 2. Fail2Ban 安全防护
-configure_fail2ban() {
-    info "开始配置 Fail2Ban..."
+# 2. Fail2Ban 安全防护 ---
 
+f2b_ensure_installed() {
     if ! command -v fail2ban-client &> /dev/null; then
         info "Fail2Ban 未安装，正在安装..."
         apt-get install -y fail2ban
@@ -603,16 +602,22 @@ configure_fail2ban() {
             error "Fail2Ban 安装失败。"
             return 1
         fi
+        success "Fail2Ban 安装完成。"
     fi
+    return 0
+}
 
+f2b_write_default_config() {
     local JAIL_LOCAL="/etc/fail2ban/jail.local"
+    local BANTIME="${1:-10m}"
+    local FINDTIME="${2:-5m}"
+    local MAXRETRY="${3:-5}"
 
-    if [ ! -f "$JAIL_LOCAL" ]; then
-        cat > "$JAIL_LOCAL" <<'EOF'
+    cat > "$JAIL_LOCAL" <<EOF
 [DEFAULT]
-bantime   = 10m
-findtime  = 5m
-maxretry  = 5
+bantime   = ${BANTIME}
+findtime  = ${FINDTIME}
+maxretry  = ${MAXRETRY}
 banaction = ufw
 ignoreip  = 127.0.0.1/8 ::1
 
@@ -622,23 +627,288 @@ port      = ssh
 filter    = sshd
 logpath   = %(sshd_log)s
 backend   = %(sshd_backend)s
-maxretry  = 5
+maxretry  = ${MAXRETRY}
 EOF
-        info "已创建 Fail2Ban 配置文件: ${JAIL_LOCAL}"
-    else
-        info "Fail2Ban 配置文件已存在，跳过创建。"
-    fi
+}
 
-    systemctl restart fail2ban
-    if systemctl is-active --quiet fail2ban; then
+f2b_install() {
+    apt-get install -y fail2ban
+    if [ $? -eq 0 ]; then
+        success "Fail2Ban 安装完成。"
+        f2b_write_default_config
+        info "已写入默认配置文件。"
         systemctl enable fail2ban 2>/dev/null
+        systemctl restart fail2ban
         success "Fail2Ban 已启动并设为开机自启。"
-        info "SSH 防护规则: 5分钟内失败5次则封锁10分钟。"
-        fail2ban-client status sshd 2>/dev/null || true
     else
-        error "Fail2Ban 启动失败。"
+        error "Fail2Ban 安装失败。"
         return 1
     fi
+}
+
+f2b_uninstall() {
+    if ! command -v fail2ban-client &> /dev/null; then
+        info "Fail2Ban 未安装，无需卸载。"
+        return 0
+    fi
+
+    echo ""
+    echo -e "${YELLOW}警告: 将完全卸载 Fail2Ban 及其配置文件！${NC}"
+    read -r -p "确认卸载 Fail2Ban? [y/N]: " CONFIRM
+
+    if [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ]; then
+        info "已取消卸载。"
+        return 0
+    fi
+
+    systemctl stop fail2ban 2>/dev/null
+    systemctl disable fail2ban 2>/dev/null
+    apt-get purge -y fail2ban
+    rm -f /etc/fail2ban/jail.local
+
+    if [ $? -eq 0 ]; then
+        success "Fail2Ban 已完全卸载。"
+    else
+        error "卸载过程中出现错误。"
+        return 1
+    fi
+}
+
+f2b_service_control() {
+    f2b_ensure_installed || return 1
+
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       Fail2Ban 服务控制${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        local SVC_ACTIVE=""
+        local SVC_ENABLED=""
+        systemctl is-active --quiet fail2ban 2>/dev/null && SVC_ACTIVE="${GREEN}运行中${NC}" || SVC_ACTIVE="${RED}已停止${NC}"
+        systemctl is-enabled --quiet fail2ban 2>/dev/null && SVC_ENABLED="${GREEN}是${NC}" || SVC_ENABLED="${YELLOW}否${NC}"
+
+        echo -e "  状态: ${SVC_ACTIVE}    开机自启: ${SVC_ENABLED}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 启动服务"
+        echo -e "  ${YELLOW}2${NC}) 停止服务"
+        echo -e "  ${YELLOW}3${NC}) 重启服务"
+        echo -e "  ${YELLOW}4${NC}) 启用开机自启"
+        echo -e "  ${YELLOW}5${NC}) 禁用开机自启"
+        echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-5/0]: " SVC_CHOICE
+
+        case "${SVC_CHOICE}" in
+            1)
+                systemctl start fail2ban
+                systemctl is-active --quiet fail2ban && success "Fail2Ban 已启动。" || error "启动失败。"
+                ;;
+            2)
+                systemctl stop fail2ban
+                systemctl is-active --quiet fail2ban || success "Fail2Ban 已停止。"
+                ;;
+            3)
+                systemctl restart fail2ban
+                systemctl is-active --quiet fail2ban && success "Fail2Ban 已重启。" || error "重启失败。"
+                ;;
+            4)
+                systemctl enable fail2ban 2>/dev/null
+                success "Fail2Ban 开机自启已启用。"
+                ;;
+            5)
+                systemctl disable fail2ban 2>/dev/null
+                success "Fail2Ban 开机自启已禁用。"
+                ;;
+            0) return 0 ;;
+            *) warn "无效输入，请重新选择。" ;;
+        esac
+    done
+}
+
+f2b_config_management() {
+    f2b_ensure_installed || return 1
+
+    local JAIL_LOCAL="/etc/fail2ban/jail.local"
+
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       Fail2Ban 配置管理${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 查看当前配置"
+        echo -e "  ${YELLOW}2${NC}) 修改封禁参数 (bantime/findtime/maxretry)"
+        echo -e "  ${YELLOW}3${NC}) 备份当前配置"
+        echo -e "  ${YELLOW}4${NC}) 恢复备份配置"
+        echo -e "  ${YELLOW}5${NC}) 重置为默认配置"
+        echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-5/0]: " CFG_CHOICE
+
+        case "${CFG_CHOICE}" in
+            1)
+                echo ""
+                if [ -f "$JAIL_LOCAL" ]; then
+                    echo -e "${GREEN}===== ${JAIL_LOCAL} =====${NC}"
+                    cat "$JAIL_LOCAL"
+                else
+                    warn "配置文件 ${JAIL_LOCAL} 不存在。"
+                fi
+                echo ""
+                ;;
+            2)
+                echo ""
+                local CUR_BANTIME CUR_FINDTIME CUR_MAXRETRY
+                if [ -f "$JAIL_LOCAL" ]; then
+                    CUR_BANTIME=$(grep -oP '^bantime\s*=\s*\K.*' "$JAIL_LOCAL" | head -1 | tr -d ' ')
+                    CUR_FINDTIME=$(grep -oP '^findtime\s*=\s*\K.*' "$JAIL_LOCAL" | head -1 | tr -d ' ')
+                    CUR_MAXRETRY=$(grep -oP '^maxretry\s*=\s*\K.*' "$JAIL_LOCAL" | head -1 | tr -d ' ')
+                fi
+                CUR_BANTIME="${CUR_BANTIME:-10m}"
+                CUR_FINDTIME="${CUR_FINDTIME:-5m}"
+                CUR_MAXRETRY="${CUR_MAXRETRY:-5}"
+
+                echo -e "当前参数: bantime=${CUR_BANTIME}  findtime=${CUR_FINDTIME}  maxretry=${CUR_MAXRETRY}"
+                echo ""
+
+                read -r -p "封禁时长 bantime (默认 ${CUR_BANTIME}): " NEW_BANTIME
+                read -r -p "检测窗口 findtime (默认 ${CUR_FINDTIME}): " NEW_FINDTIME
+                read -r -p "最大重试次数 maxretry (默认 ${CUR_MAXRETRY}): " NEW_MAXRETRY
+
+                NEW_BANTIME="${NEW_BANTIME:-$CUR_BANTIME}"
+                NEW_FINDTIME="${NEW_FINDTIME:-$CUR_FINDTIME}"
+                NEW_MAXRETRY="${NEW_MAXRETRY:-$CUR_MAXRETRY}"
+
+                cp "$JAIL_LOCAL" "${JAIL_LOCAL}.bak"
+                f2b_write_default_config "$NEW_BANTIME" "$NEW_FINDTIME" "$NEW_MAXRETRY"
+                systemctl restart fail2ban
+
+                if systemctl is-active --quiet fail2ban; then
+                    success "配置已更新: bantime=${NEW_BANTIME} findtime=${NEW_FINDTIME} maxretry=${NEW_MAXRETRY}"
+                    info "旧配置已备份至 ${JAIL_LOCAL}.bak"
+                else
+                    error "服务重启失败，正在恢复..."
+                    cp "${JAIL_LOCAL}.bak" "$JAIL_LOCAL"
+                    systemctl restart fail2ban
+                    error "已回滚至旧配置。"
+                    return 1
+                fi
+                ;;
+            3)
+                local BACKUP_FILE="${JAIL_LOCAL}.bak.$(date '+%Y%m%d_%H%M%S')"
+                if [ -f "$JAIL_LOCAL" ]; then
+                    cp "$JAIL_LOCAL" "$BACKUP_FILE"
+                    success "配置已备份至: ${BACKUP_FILE}"
+                else
+                    warn "无配置文件可备份。"
+                fi
+                ;;
+            4)
+                echo ""
+                echo -e "可用的备份文件:"
+                ls -1t /etc/fail2ban/jail.local.bak* 2>/dev/null || echo "  (无备份文件)"
+                echo ""
+                read -r -p "请输入要恢复的备份文件名 (留空取消): " RESTORE_FILE
+
+                if [ -z "$RESTORE_FILE" ]; then
+                    info "已取消恢复。"
+                elif [ -f "$RESTORE_FILE" ]; then
+                    cp "$JAIL_LOCAL" "${JAIL_LOCAL}.before_restore.bak" 2>/dev/null
+                    cp "$RESTORE_FILE" "$JAIL_LOCAL"
+                    systemctl restart fail2ban
+                    systemctl is-active --quiet fail2ban && success "配置已从 ${RESTORE_FILE} 恢复。" || error "恢复后服务启动失败。"
+                else
+                    error "备份文件不存在: ${RESTORE_FILE}"
+                fi
+                ;;
+            5)
+                echo ""
+                read -r -p "确认重置为默认配置? [y/N]: " RESET_CONFIRM
+                if [ "${RESET_CONFIRM}" = "y" ] || [ "${RESET_CONFIRM}" = "Y" ]; then
+                    cp "$JAIL_LOCAL" "${JAIL_LOCAL}.bak" 2>/dev/null
+                    f2b_write_default_config "10m" "5m" "5"
+                    systemctl restart fail2ban
+                    success "已重置为默认配置 (bantime=10m findtime=5m maxretry=5)。"
+                else
+                    info "已取消重置。"
+                fi
+                ;;
+            0) return 0 ;;
+            *) warn "无效输入，请重新选择。" ;;
+        esac
+    done
+}
+
+f2b_status_monitor() {
+    f2b_ensure_installed || return 1
+
+    echo ""
+    echo -e "${GREEN}══════════════════ Fail2Ban 状态监控 ══════════════════${NC}"
+
+    local SVC_STATUS
+    systemctl is-active --quiet fail2ban 2>/dev/null \
+        && SVC_STATUS="${GREEN}运行中${NC}" \
+        || SVC_STATUS="${RED}已停止${NC}"
+    echo -e "  服务状态: ${SVC_STATUS}"
+
+    echo ""
+    echo -e "${YELLOW}--- 活跃 Jail 列表 ---${NC}"
+    fail2ban-client status 2>/dev/null || echo "  无法获取状态（服务可能未运行）"
+
+    echo ""
+    echo -e "${YELLOW}--- SSH Jail 详细状态 ---${NC}"
+    fail2ban-client status sshd 2>/dev/null || echo "  sshd jail 未配置或未启用"
+
+    echo ""
+    echo -e "${YELLOW}--- 当前封禁 IP 列表 ---${NC}"
+    local BANNED
+    BANNED=$(fail2ban-client banned 2>/dev/null || true)
+    if [ -z "$BANNED" ] || [ "$BANNED" = "[]" ]; then
+        echo "  (当前无封禁 IP)"
+    else
+        echo "$BANNED"
+    fi
+
+    local JAIL_LOCAL="/etc/fail2ban/jail.local"
+    if [ -f "$JAIL_LOCAL" ]; then
+        echo ""
+        echo -e "${YELLOW}--- 当前生效参数 ---${NC}"
+        grep -E '^(bantime|findtime|maxretry) ' "$JAIL_LOCAL" 2>/dev/null | head -3
+    fi
+
+    echo ""
+    echo -e "${GREEN}═══════════════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+configure_fail2ban() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       Fail2Ban 防护管理${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 安装并启用        - 安装 Fail2Ban 并写入默认配置"
+        echo -e "  ${YELLOW}2${NC}) 卸载 Fail2Ban      - 完全移除 Fail2Ban"
+        echo -e "  ${YELLOW}3${NC}) 服务控制          - 启动/停止/重启/开机自启"
+        echo -e "  ${YELLOW}4${NC}) 配置管理          - 查看/修改/备份/恢复配置"
+        echo -e "  ${YELLOW}5${NC}) 状态监控          - 查看服务和封禁状态"
+        echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-5/0]: " F2B_CHOICE
+
+        case "${F2B_CHOICE}" in
+            1) f2b_install ;;
+            2) f2b_uninstall ;;
+            3) f2b_service_control ;;
+            4) f2b_config_management ;;
+            5) f2b_status_monitor ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${F2B_CHOICE}'，请重新选择。" ;;
+        esac
+    done
 }
 
 # 3. SSH 密钥登录强化
