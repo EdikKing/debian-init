@@ -1956,8 +1956,7 @@ gather_security_status() {
         SEC_ENABLED[4]="0"
     fi
 
-    # 5. 禁用 root 密码登录
-    SEC_INSTALLED[5]="-"
+    # 5. 禁用 root 密码登录 (无安装概念)
     if grep -q "^PermitRootLogin prohibit-password" /etc/ssh/sshd_config 2>/dev/null; then
         SEC_ENABLED[5]="1"
     else
@@ -1973,7 +1972,6 @@ sec_status_tag() {
     case "${TYPE}_${VAL}" in
         installed_1)  echo -e "${GREEN}[已安装]${NC}" ;;
         installed_0)  echo -e "${RED}[未安装]${NC}" ;;
-        installed_-)  echo -e "        " ;;
         enabled_1)    echo -e "${GREEN}[已启用]${NC}" ;;
         enabled_0)    echo -e "${YELLOW}[已禁用]${NC}" ;;
     esac
@@ -1989,7 +1987,8 @@ security_menu() {
         echo -e "${GREEN}       安全加固${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
 
-        for i in 1 2 3 4 5; do
+        # 第 1-4 项同时显示 installed 和 enabled 两个标签
+        for i in 1 2 3 4; do
             local TAG_INSTALLED
             local TAG_ENABLED
             TAG_INSTALLED=$(sec_status_tag "installed" "${SEC_INSTALLED[$i]}")
@@ -2000,9 +1999,13 @@ security_menu() {
                 2) echo -e "  ${YELLOW}2${NC}) Fail2Ban 防护        ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
                 3) echo -e "  ${YELLOW}3${NC}) SSH 密钥登录         ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
                 4) echo -e "  ${YELLOW}4${NC}) 自动安全更新         ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
-                5) echo -e "  ${YELLOW}5${NC}) 禁用 root 密码登录    ${TAG_ENABLED}" ;;
             esac
         done
+
+        # 第 5 项只显示 enabled 状态 (不存在独立安装)
+        local TAG_ROOT
+        TAG_ROOT=$(sec_status_tag "enabled" "${SEC_ENABLED[5]}")
+        echo -e "  ${YELLOW}5${NC}) 禁用 root 密码登录    ${TAG_ROOT}"
 
         echo -e "  ${YELLOW}0${NC}) 返回主菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
