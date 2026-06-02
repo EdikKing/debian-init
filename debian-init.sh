@@ -2390,6 +2390,9 @@ init_config_run_all() {
     fix_service_command
 }
 
+# --- 主菜单项数 (新增主菜单时只需改这里) ---
+MAIN_MENU_MAX=5
+
 # --- 显示菜单 ---
 show_menu() {
     echo ""
@@ -2411,7 +2414,7 @@ main() {
 
     while true; do
         show_menu
-        read -r -p "请输入选项数字 [0-5]: " CHOICE
+        read -r -p "请输入选项数字 [0-${MAIN_MENU_MAX}]: " CHOICE
 
         case "${CHOICE}" in
             1)
@@ -2434,7 +2437,7 @@ main() {
                 exit 0
                 ;;
             *)
-                warn "无效输入 '${CHOICE}'，请输入 0-5 之间的数字。"
+                warn "无效输入 '${CHOICE}'，请输入 0-${MAIN_MENU_MAX} 之间的数字。"
                 continue
                 ;;
         esac
