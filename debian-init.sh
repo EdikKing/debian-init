@@ -2313,6 +2313,9 @@ fix_service_command() {
         else
             warn "安装 sysvinit-utils 后仍无法找到 service 命令，将尝试修复 PATH 环境变量。"
             # 方法2: 修复 PATH 环境变量
+            # 注意: source .bashrc 不会影响当前 shell 的子进程
+            # 这里改为同时修改 /etc/profile.d/ 和 /root/.bashrc，
+            # 这样新启动的 root shell 都会自动加载修复后的 PATH
             if ! grep -q "export PATH=\$PATH:/usr/sbin" /root/.bashrc; then
                 echo "export PATH=\$PATH:/usr/sbin" >> /root/.bashrc
                 info "已将 /usr/sbin 添加到 root 用户的 PATH 中。"
@@ -2321,9 +2324,23 @@ fix_service_command() {
                 echo "export PATH=\$PATH:/sbin" >> /root/.bashrc
                 info "已将 /sbin 添加到 root 用户的 PATH 中。"
             fi
-            source /root/.bashrc
+
+            # 同时在 /etc/profile.d/ 下写入全局脚本，确保交互式登录 shell 也能获取
+            local SHELLPATH_FILE="/etc/profile.d/debian-init-path.sh"
+            if [ ! -f "$SHELLPATH_FILE" ]; then
+                cat > "$SHELLPATH_FILE" <<'EOF'
+# debian-init 自动添加的 PATH 修复
+export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EOF
+                chmod 644 "$SHELLPATH_FILE"
+                info "已写入全局 PATH 修复: ${SHELLPATH_FILE}"
+            fi
+
+            # 立即在当前 shell 中临时设置，使后续命令可用
+            export PATH=$PATH:/usr/sbin:/sbin
             if command -v service &> /dev/null; then
                 success "PATH 修复成功，service 命令现在可用。"
+                info "新的登录会话将通过 /etc/profile.d/ 自动加载修复后的 PATH。"
             else
                 warn "service 命令可能仍需通过 'systemctl' 或绝对路径 '/usr/sbin/service' 使用。"
             fi
