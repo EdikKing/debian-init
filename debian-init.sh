@@ -332,7 +332,13 @@ manage_swap() {
 gather_system_status() {
     STATUS_TZ=$(timedatectl show --property=Timezone --value 2>/dev/null || echo "未知")
     STATUS_TIME=$(date '+%Y-%m-%d %H:%M:%S')
-    STATUS_LANG="${LANG:-未设置}"
+
+    local LOCALE_CONF="/etc/default/locale"
+    if [ -f "$LOCALE_CONF" ] && grep -q "^LANG=" "$LOCALE_CONF" 2>/dev/null; then
+        STATUS_LANG=$(grep "^LANG=" "$LOCALE_CONF" | head -1 | cut -d= -f2 | tr -d '"' | tr -d "'")
+    fi
+    STATUS_LANG="${STATUS_LANG:-${LANG:-未设置}}"
+
     STATUS_HOSTNAME=$(hostname 2>/dev/null || echo "未知")
     STATUS_SWAP_TOTAL=$(free -m 2>/dev/null | awk '/Swap:/ {print $2}')
     STATUS_SWAP_USED=$(free -m 2>/dev/null | awk '/Swap:/ {print $3}')
