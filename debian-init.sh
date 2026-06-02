@@ -1791,9 +1791,11 @@ uninstall_monitor_tools() {
         return 0
     fi
 
+    # 卸载监控工具及其配置
+    # 不使用 apt-get autoremove 以避免误删其他程序依赖的共享库
     apt-get purge -y htop iotop iftop ncdu tmux
-    apt-get autoremove -y
     success "监控工具已卸载。"
+    info "未执行 autoremove 以避免误删其他程序依赖的库，如需清理请手动执行 apt-get autoremove。"
 }
 
 cron_show_status() {
