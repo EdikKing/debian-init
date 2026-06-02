@@ -361,25 +361,6 @@ show_system_status() {
     echo ""
 }
 
-# --- 选中某项后的聚焦状态提示 ---
-show_item_focus() {
-    local ITEM="$1"
-    local DESC="$2"
-    local VALUE="$3"
-
-    echo ""
-    echo -e "▶ ${GREEN}已选择: ${ITEM}${NC}"
-    printf "  ${YELLOW}当前值: %s${NC}\n" "${VALUE}"
-    echo -e "  ${YELLOW}说明:   %s${NC}" "${DESC}"
-    echo ""
-
-    read -r -p "按回车键继续配置，输入 b 返回: " FOCUS_ACTION
-    if [ "${FOCUS_ACTION}" = "b" ] || [ "${FOCUS_ACTION}" = "B" ]; then
-        return 1
-    fi
-    return 0
-}
-
 # --- 系统基础配置子菜单 ---
 system_basic_menu() {
     while true; do
@@ -397,26 +378,10 @@ system_basic_menu() {
         read -r -p "请选择 [1-4/0]: " SUB_CHOICE
 
         case "${SUB_CHOICE}" in
-            1)
-                gather_system_status
-                show_item_focus "时区设置" "修改系统所在时区，影响系统日志和定时任务的时间" "${STATUS_TZ}" || continue
-                set_timezone
-                ;;
-            2)
-                gather_system_status
-                show_item_focus "Locale 配置" "设置系统默认语言和字符编码" "${STATUS_LANG}" || continue
-                configure_locale
-                ;;
-            3)
-                gather_system_status
-                show_item_focus "主机名修改" "修改在网络中标识本机的名称" "${STATUS_HOSTNAME}" || continue
-                set_hostname
-                ;;
-            4)
-                gather_system_status
-                show_item_focus "Swap 管理" "虚拟内存，当物理内存不足时使用磁盘空间作为补充" "${STATUS_SWAP_USED}MB / ${STATUS_SWAP_TOTAL}MB" || continue
-                manage_swap
-                ;;
+            1) set_timezone ;;
+            2) configure_locale ;;
+            3) set_hostname ;;
+            4) manage_swap ;;
             0) return 0 ;;
             *) warn "无效输入 '${SUB_CHOICE}'，请重新选择。" ;;
         esac
