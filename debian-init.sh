@@ -2180,23 +2180,38 @@ security_menu() {
 
         # 第 1-4 项同时显示 installed 和 enabled 两个标签
         for i in 1 2 3 4; do
-            local TAG_INSTALLED
-            local TAG_ENABLED
-            TAG_INSTALLED=$(sec_status_tag "installed" "${SEC_INSTALLED[$i]}")
-            TAG_ENABLED=$(sec_status_tag "enabled" "${SEC_ENABLED[$i]}")
-
             case $i in
-                1) echo -e "  ${YELLOW}1${NC}) UFW 防火墙          ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
-                2) echo -e "  ${YELLOW}2${NC}) Fail2Ban 防护        ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
-                3) echo -e "  ${YELLOW}3${NC}) SSH 密钥登录         ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
-                4) echo -e "  ${YELLOW}4${NC}) 自动安全更新         ${TAG_INSTALLED} ${TAG_ENABLED}" ;;
+                1)
+                    printf "  ${YELLOW}1${NC}) UFW 防火墙          "; \
+                    sec_status_tag "installed" "${SEC_INSTALLED[$i]}"; \
+                    sec_status_tag "enabled"   "${SEC_ENABLED[$i]}"; \
+                    echo ""
+                    ;;
+                2)
+                    printf "  ${YELLOW}2${NC}) Fail2Ban 防护        "; \
+                    sec_status_tag "installed" "${SEC_INSTALLED[$i]}"; \
+                    sec_status_tag "enabled"   "${SEC_ENABLED[$i]}"; \
+                    echo ""
+                    ;;
+                3)
+                    printf "  ${YELLOW}3${NC}) SSH 密钥登录         "; \
+                    sec_status_tag "installed" "${SEC_INSTALLED[$i]}"; \
+                    sec_status_tag "enabled"   "${SEC_ENABLED[$i]}"; \
+                    echo ""
+                    ;;
+                4)
+                    printf "  ${YELLOW}4${NC}) 自动安全更新         "; \
+                    sec_status_tag "installed" "${SEC_INSTALLED[$i]}"; \
+                    sec_status_tag "enabled"   "${SEC_ENABLED[$i]}"; \
+                    echo ""
+                    ;;
             esac
         done
 
         # 第 5 项只显示 enabled 状态 (不存在独立安装)
-        local TAG_ROOT
-        TAG_ROOT=$(sec_status_tag "enabled" "${SEC_ENABLED[5]}")
-        echo -e "  ${YELLOW}5${NC}) 禁用 root 密码登录    ${TAG_ROOT}"
+        printf "  ${YELLOW}5${NC}) 禁用 root 密码登录    "
+        sec_status_tag "enabled" "${SEC_ENABLED[5]}"
+        echo ""
 
         echo -e "  ${YELLOW}0${NC}) 返回主菜单"
         echo -e "${GREEN}----------------------------------------${NC}"
