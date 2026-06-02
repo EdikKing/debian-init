@@ -803,7 +803,8 @@ f2b_config_management() {
         fi
 
         local BAK_COUNT
-        BAK_COUNT=$(ls -1 /etc/fail2ban/jail.local.bak* 2>/dev/null | wc -l || echo 0)
+        BAK_COUNT=$(ls -1 /etc/fail2ban/jail.local.bak* 2>/dev/null | wc -l)
+        BAK_COUNT="${BAK_COUNT:-0}"
         echo -e "  备份文件数:      ${BAK_COUNT} 个"
 
         echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
@@ -1813,7 +1814,13 @@ cron_show_status() {
 
     echo ""
     echo -e "${YELLOW}所有 cron.d 任务:${NC}"
-    ls -1 /etc/cron.d/ 2>/dev/null | grep -v -e "^[.]" -e "^(placeholder)" | head -10
+    local CRON_D_LIST
+    CRON_D_LIST=$(ls -1 /etc/cron.d/ 2>/dev/null | grep -v -e "^[.]" -e "^(placeholder)" | head -10 || true)
+    if [ -z "$CRON_D_LIST" ]; then
+        echo "  (无)"
+    else
+        echo "$CRON_D_LIST"
+    fi
     echo ""
 }
 
