@@ -911,14 +911,50 @@ configure_fail2ban() {
     done
 }
 
-# 3. SSH 密钥登录强化
-setup_ssh_key() {
-    info "开始配置 SSH 密钥登录..."
+# 3. SSH 密钥登录强化 ---
 
+ssh_key_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ SSH 密钥登录状态 ══════════════${NC}"
+
+    local SSH_CONFIG="/etc/ssh/sshd_config"
+    local AUTH_FILE="$HOME/.ssh/authorized_keys"
+
+    local PW_AUTH="未知"
+    local PK_AUTH="未知"
+    grep -q "^PasswordAuthentication no" "$SSH_CONFIG" 2>/dev/null && PW_AUTH="${RED}已禁用${NC}" || PW_AUTH="${GREEN}已启用${NC}"
+    grep -q "^PasswordAuthentication yes" "$SSH_CONFIG" 2>/dev/null && PW_AUTH="${GREEN}已启用${NC}"
+    grep -q "^PubkeyAuthentication yes" "$SSH_CONFIG" 2>/dev/null && PK_AUTH="${GREEN}已启用${NC}" || PK_AUTH="${RED}已禁用${NC}"
+
+    echo -e "  密码登录:    ${PW_AUTH}"
+    echo -e "  密钥认证:    ${PK_AUTH}"
+
+    if [ -f "$AUTH_FILE" ] && [ -s "$AUTH_FILE" ]; then
+        local KEY_COUNT
+        KEY_COUNT=$(grep -c "^ssh-" "$AUTH_FILE" 2>/dev/null || echo 0)
+        echo -e "  已配置公钥:  ${GREEN}${KEY_COUNT} 个${NC}"
+        echo -e "  公钥文件:    ${AUTH_FILE}"
+        echo -e "  文件权限:    $(stat -c '%a' "$AUTH_FILE" 2>/dev/null || echo '?')"
+    else
+        echo -e "  已配置公钥:  ${RED}无${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+ssh_key_enable() {
     local SSH_DIR="$HOME/.ssh"
     local AUTH_FILE="${SSH_DIR}/authorized_keys"
 
     echo ""
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "${GREEN}       启用 SSH 密钥登录${NC}"
+    echo -e "${GREEN}----------------------------------------${NC}"
+    echo -e "  将通过 GitHub 获取您的公开 SSH 密钥，"
+    echo -e "  写入 ~/.ssh/authorized_keys 并禁用密码登录。"
+    echo -e "${GREEN}----------------------------------------${NC}"
+
     read -r -p "请输入 GitHub 用户名以获取公钥 (留空则取消): " GITHUB_USER
 
     if [ -z "$GITHUB_USER" ]; then
@@ -976,16 +1012,101 @@ setup_ssh_key() {
 
     systemctl restart ssh
     if systemctl is-active --quiet ssh; then
-        success "SSH 密钥登录配置完成，服务已重启。"
+        success "SSH 密钥登录已启用，服务已重启。"
     else
         error "SSH 服务重启失败，请立即检查配置！"
         return 1
     fi
 }
 
-# 4. 自动安全更新
-configure_auto_updates() {
-    info "开始配置自动安全更新..."
+ssh_key_disable() {
+    local SSH_CONFIG="/etc/ssh/sshd_config"
+
+    echo ""
+    echo -e "${YELLOW}警告: 将重新启用密码登录，降低系统安全性！${NC}"
+    echo -e "  密钥文件 (~/.ssh/authorized_keys) 不会被删除。"
+    read -r -p "确认禁用密钥登录并恢复密码认证? [y/N]: " CONFIRM
+
+    if [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ]; then
+        info "已取消操作。"
+        return 0
+    fi
+
+    sed -i -E \
+        -e 's/^[[:space:]]*#?[[:space:]]*(PasswordAuthentication).*/PasswordAuthentication yes/' \
+        -e 's/^[[:space:]]*#?[[:space:]]*(ChallengeResponseAuthentication).*/ChallengeResponseAuthentication yes/' \
+        "$SSH_CONFIG"
+
+    if ! grep -q "^PasswordAuthentication" "$SSH_CONFIG"; then
+        echo "PasswordAuthentication yes" >> "$SSH_CONFIG"
+    fi
+
+    info "已重新启用密码登录。"
+
+    systemctl restart ssh
+    if systemctl is-active --quiet ssh; then
+        success "SSH 密码登录已恢复，服务已重启。"
+    else
+        error "SSH 服务重启失败！正在恢复密钥登录配置..."
+        sed -i -E 's/^[[:space:]]*PasswordAuthentication.*/PasswordAuthentication no/' "$SSH_CONFIG"
+        systemctl restart ssh
+        error "已回滚至密钥登录配置。"
+        return 1
+    fi
+}
+
+setup_ssh_key() {
+    while true; do
+        ssh_key_show_status
+
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       SSH 密钥登录管理${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 启用密钥登录      - 从 GitHub 获取公钥，禁用密码登录"
+        echo -e "  ${YELLOW}2${NC}) 禁用密钥登录      - 恢复密码认证"
+        echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-2/0]: " SSH_KEY_CHOICE
+
+        case "${SSH_KEY_CHOICE}" in
+            1) ssh_key_enable ;;
+            2) ssh_key_disable ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${SSH_KEY_CHOICE}'，请重新选择。" ;;
+        esac
+    done
+}
+
+# 4. 自动安全更新 ---
+
+auto_updates_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ 自动安全更新状态 ══════════════${NC}"
+
+    if dpkg -l unattended-upgrades 2>/dev/null | grep -q "^ii"; then
+        echo -e "  软件包:      ${GREEN}已安装${NC}"
+    else
+        echo -e "  软件包:      ${RED}未安装${NC}"
+    fi
+
+    local AUTO_FILE="/etc/apt/apt.conf.d/20auto-upgrades"
+    if [ -f "$AUTO_FILE" ] && grep -qs 'Unattended-Upgrade "1"' "$AUTO_FILE"; then
+        echo -e "  自动更新:    ${GREEN}已启用${NC}"
+        echo -e "  配置文件:    ${AUTO_FILE}"
+        grep -E '^APT::Periodic' "$AUTO_FILE" 2>/dev/null
+    elif [ -f "$AUTO_FILE" ] && grep -qs 'Unattended-Upgrade "0"' "$AUTO_FILE"; then
+        echo -e "  自动更新:    ${YELLOW}已禁用${NC}"
+    else
+        echo -e "  自动更新:    ${YELLOW}未配置${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+auto_updates_enable() {
+    info "正在启用自动安全更新..."
 
     apt-get install -y unattended-upgrades apt-listchanges
     if [ $? -ne 0 ]; then
@@ -1018,12 +1139,49 @@ EOF
         fi
     fi
 
-    if unattended-upgrades --dry-run --debug 2>/dev/null | head -5; then
-        success "自动安全更新配置完成。"
-        info "系统将每日自动检查并安装安全更新。"
-    else
-        success "自动安全更新已配置。"
+    success "自动安全更新已启用，系统将每日自动安装安全补丁。"
+}
+
+auto_updates_disable() {
+    echo ""
+    echo -e "${YELLOW}警告: 禁用后系统将不再自动安装安全更新！${NC}"
+    read -r -p "确认禁用自动安全更新? [y/N]: " CONFIRM
+
+    if [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ]; then
+        info "已取消操作。"
+        return 0
     fi
+
+    local AUTO_FILE="/etc/apt/apt.conf.d/20auto-upgrades"
+    if [ -f "$AUTO_FILE" ]; then
+        sed -i 's/Unattended-Upgrade "1"/Unattended-Upgrade "0"/' "$AUTO_FILE"
+        success "自动安全更新已禁用。"
+    else
+        info "配置文件不存在，无需禁用。"
+    fi
+}
+
+configure_auto_updates() {
+    while true; do
+        auto_updates_show_status
+
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       自动安全更新管理${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) 启用自动更新      - 安装并配置每日安全更新"
+        echo -e "  ${YELLOW}2${NC}) 禁用自动更新      - 停止自动安装安全补丁"
+        echo -e "  ${YELLOW}0${NC}) 返回上级菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-2/0]: " AU_CHOICE
+
+        case "${AU_CHOICE}" in
+            1) auto_updates_enable ;;
+            2) auto_updates_disable ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${AU_CHOICE}'，请重新选择。" ;;
+        esac
+    done
 }
 
 # 5. 禁用 root 密码登录
