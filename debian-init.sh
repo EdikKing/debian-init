@@ -1509,10 +1509,48 @@ restore_journald() {
     success "journald 配置已恢复。"
 }
 
+# --- 性能优化状态摘要 ---
+performance_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ 性能优化状态 ══════════════${NC}"
+
+    # 1. BBR
+    local CUR_CC
+    CUR_CC=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
+    if [ "$CUR_CC" = "bbr" ]; then
+        echo -e "  TCP BBR:          ${GREEN}已启用${NC}  (拥塞算法: ${CUR_CC})"
+    else
+        echo -e "  TCP BBR:          ${YELLOW}未启用${NC}  (当前: ${CUR_CC:-默认})"
+    fi
+
+    # 2. sysctl
+    if [ -f "$PERF_CONF" ]; then
+        local SOMAXCONN
+        SOMAXCONN=$(sysctl -n net.core.somaxconn 2>/dev/null)
+        local SWAPPINESS
+        SWAPPINESS=$(sysctl -n vm.swappiness 2>/dev/null)
+        echo -e "  sysctl 调优:      ${GREEN}已应用${NC}  (somaxconn=${SOMAXCONN}, swappiness=${SWAPPINESS})"
+    else
+        echo -e "  sysctl 调优:      ${YELLOW}未应用${NC}"
+    fi
+
+    # 3. journald
+    if [ -f "$JOURNALD_CONF" ]; then
+        local DISK_USE
+        DISK_USE=$(journalctl --disk-usage 2>/dev/null | awk '{print $1, $2}' | head -1)
+        echo -e "  journald 调优:    ${GREEN}已应用${NC}  (当前: ${DISK_USE})"
+    else
+        echo -e "  journald 调优:    ${YELLOW}未应用${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
 # --- 性能优化子菜单 ---
 performance_menu() {
     while true; do
-        echo ""
+        performance_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       性能优化${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -1844,10 +1882,49 @@ system_info_summary() {
     echo ""
 }
 
+# --- 监控与运维状态摘要 ---
+maintenance_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ 监控与运维状态 ══════════════${NC}"
+
+    # 1. 监控工具
+    local INSTALLED=0
+    for TOOL in htop iotop iftop ncdu tmux; do
+        if command -v "$TOOL" &> /dev/null; then
+            INSTALLED=$((INSTALLED + 1))
+        fi
+    done
+    echo -e "  监控工具包:      ${GREEN}${INSTALLED}/5${NC} 已安装"
+
+    # 2. 定时任务
+    local CRON_COUNT=0
+    [ -f "$CRON_UPDATE_FILE" ] && CRON_COUNT=$((CRON_COUNT + 1))
+    [ -f "$CRON_LOGROTATE_FILE" ] && CRON_COUNT=$((CRON_COUNT + 1))
+    if [ "$CRON_COUNT" -eq 2 ]; then
+        echo -e "  定时任务:         ${GREEN}已配置${NC}  (系统更新 + 日志清理)"
+    elif [ "$CRON_COUNT" -eq 1 ]; then
+        echo -e "  定时任务:         ${YELLOW}部分配置${NC}  (1/2)"
+    else
+        echo -e "  定时任务:         ${YELLOW}未配置${NC}"
+    fi
+
+    # 3. 系统负载速览
+    local LOAD
+    LOAD=$(awk '{printf "%.2f", $1}' /proc/loadavg 2>/dev/null)
+    local MEM_USED
+    MEM_USED=$(free -m | awk '/^Mem:/ {printf "%.0f", $3/$2*100}')
+    local DISK_USED
+    DISK_USED=$(df / | tail -1 | awk '{print $5}' | tr -d '%')
+    echo -e "  系统速览:         负载 ${LOAD}  内存 ${MEM_USED}%  根分区 ${DISK_USED}%"
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
 # --- 监控与运维子菜单 ---
 maintenance_menu() {
     while true; do
-        echo ""
+        maintenance_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       监控与运维${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
@@ -2353,10 +2430,62 @@ EOF
     fi
 }
 
+# --- 初始化配置状态摘要 ---
+init_config_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ 初始化配置状态 ══════════════${NC}"
+
+    # 1. Root SSH
+    local ROOT_LOGIN
+    ROOT_LOGIN=$(grep "^PermitRootLogin" /etc/ssh/sshd_config 2>/dev/null | head -1 | awk '{print $2}')
+    [ -z "$ROOT_LOGIN" ] && ROOT_LOGIN="未设置"
+    case "${ROOT_LOGIN}" in
+        yes) echo -e "  Root SSH 登录:    ${GREEN}已启用${NC}  (PermitRootLogin yes)" ;;
+        no)  echo -e "  Root SSH 登录:    ${RED}已禁用${NC}  (PermitRootLogin no)" ;;
+        prohibit-password) echo -e "  Root SSH 登录:    ${YELLOW}仅密钥${NC}  (prohibit-password)" ;;
+        *)   echo -e "  Root SSH 登录:    ${YELLOW}${ROOT_LOGIN}${NC}" ;;
+    esac
+
+    # 2. 软件源
+    local SOURCES_FILE="/etc/apt/sources.list"
+    if grep -q "tuna.tsinghua\|aliyun.com\|ustc.edu\|163.com\|huaweicloud\|cloud.tencent\|sjtug" "$SOURCES_FILE" 2>/dev/null; then
+        local ACTIVE_MIRROR
+        ACTIVE_MIRROR=$(grep -E '^deb https?://' "$SOURCES_FILE" 2>/dev/null | head -1 | awk '{print $2}' | cut -d/ -f3)
+        echo -e "  软件源:           ${GREEN}国内镜像${NC}  (${ACTIVE_MIRROR})"
+    elif grep -q "^deb http" "$SOURCES_FILE" 2>/dev/null; then
+        echo -e "  软件源:           ${YELLOW}官方源${NC}"
+    else
+        echo -e "  软件源:           ${YELLOW}未知${NC}"
+    fi
+
+    # 3. 常用工具
+    local MISSING_TOOLS=()
+    for TOOL in sudo net-tools curl gnupg2 lsb-release zip unzip; do
+        if ! command -v "$TOOL" &> /dev/null; then
+            MISSING_TOOLS+=("$TOOL")
+        fi
+    done
+    if [ ${#MISSING_TOOLS[@]} -eq 0 ]; then
+        echo -e "  常用工具:         ${GREEN}全部已安装${NC}"
+    else
+        echo -e "  常用工具:         ${YELLOW}未安装: ${MISSING_TOOLS[*]}${NC}"
+    fi
+
+    # 4. service 命令
+    if command -v service &> /dev/null; then
+        echo -e "  service 命令:     ${GREEN}可用${NC}"
+    else
+        echo -e "  service 命令:     ${RED}未找到${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
 # --- 初始化配置子菜单 ---
 init_config_menu() {
     while true; do
-        echo ""
+        init_config_show_status
         echo -e "${GREEN}----------------------------------------${NC}"
         echo -e "${GREEN}       初始化配置${NC}"
         echo -e "${GREEN}----------------------------------------${NC}"
