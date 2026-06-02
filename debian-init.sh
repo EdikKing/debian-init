@@ -2355,15 +2355,15 @@ init_config_menu() {
             2) update_software_sources ;;
             3) install_common_tools ;;
             4) fix_service_command ;;
-            5) run_all ;;
+            5) init_config_run_all ;;
             0) return 0 ;;
             *) warn "无效输入 '${SUB_CHOICE}'，请重新选择。" ;;
         esac
     done
 }
 
-# --- 一键执行全部操作 ---
-run_all() {
+# --- 初始化配置一键执行 ---
+init_config_run_all() {
     install_common_tools
     update_software_sources
     configure_root_ssh
