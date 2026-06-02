@@ -1564,23 +1564,32 @@ tune_journald() {
 
     cat > "$JOURNALD_CONF" <<EOF
 [Journal]
-# 日志总大小上限 200M
-SystemMaxUse=200M
-# 单日志文件最大 50M
-SystemMaxFileSize=50M
-# 保留 2 周
-MaxRetentionSec=2week
-# 自动删除
-MaxFileSec=1week
-# 启用持久化存储
+# 启用持久化存储 (日志写入 /var/log/journal 而非仅在内存)
 Storage=persistent
+
+# === 容量限制 (按大小清理) ===
+# 日志总大小上限 200M，超过则自动删除最老的归档文件
+SystemMaxUse=200M
+# 单个日志文件最大 50M (按大小轮转)
+SystemMaxFileSize=50M
+
+# === 时间限制 (按时间清理) ===
+# 日志条目最长保留时间: 超过此时间的老条目将被删除
+MaxRetentionSec=2week
+# 单个日志文件的轮转周期: 每 1 周切换到新文件
+# 注意: MaxFileSec 只控制文件轮转节奏，与日志保留期无关
+#       真正决定保留多久的是 MaxRetentionSec
+MaxFileSec=1week
 EOF
 
     systemctl restart systemd-journald
 
     sleep 1
     if systemctl is-active --quiet systemd-journald; then
-        success "journald 已调优: 总上限 200M, 单文件 50M, 保留 2 周。"
+        success "journald 已调优:"
+        info "  • 容量上限: 200M (单文件 50M)"
+        info "  • 日志保留期: 2 周 (MaxRetentionSec)"
+        info "  • 文件轮转: 每 1 周生成新文件 (MaxFileSec)"
         info "验证: $(journalctl --disk-usage 2>&1 | head -1)"
     else
         error "journald 重启失败！"
