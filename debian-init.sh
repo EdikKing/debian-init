@@ -1214,6 +1214,362 @@ disable_root_passwd() {
     fi
 }
 
+# --- 性能优化 ---
+
+PERF_CONF="/etc/sysctl.d/99-debian-init-tuning.conf"
+PERF_BAK="/etc/sysctl.d/99-debian-init-tuning.conf.bak"
+JOURNALD_CONF="/etc/systemd/journald.conf.d/99-debian-init-journald.conf"
+JOURNALD_BAK="/etc/systemd/journald.conf.d/99-debian-init-journald.conf.bak"
+
+# 1. BBR 拥塞控制
+bbr_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ BBR 拥塞控制状态 ══════════════${NC}"
+
+    local KERNEL
+    KERNEL=$(uname -r | cut -d- -f1)
+    echo -e "  内核版本:    ${KERNEL}"
+
+    local KERNEL_MAJOR
+    KERNEL_MAJOR=$(echo "$KERNEL" | cut -d. -f1)
+    local KERNEL_MINOR
+    KERNEL_MINOR=$(echo "$KERNEL" | cut -d. -f2)
+
+    if [ "$KERNEL_MAJOR" -ge 5 ] 2>/dev/null || {
+        [ "$KERNEL_MAJOR" -eq 4 ] && [ "$KERNEL_MINOR" -ge 9 ];
+    } 2>/dev/null; then
+        echo -e "  BBR 支持:    ${GREEN}支持 (${KERNEL})${NC}"
+    else
+        echo -e "  BBR 支持:    ${RED}不支持 (${KERNEL})${NC}"
+        echo -e "               ${YELLOW}建议升级至 5.0+ 内核${NC}"
+    fi
+
+    local CUR_CC
+    CUR_CC=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
+    local CUR_QDISC
+    CUR_QDISC=$(sysctl -n net.core.default_qdisc 2>/dev/null)
+
+    if [ "$CUR_CC" = "bbr" ]; then
+        echo -e "  拥塞算法:    ${GREEN}BBR${NC}"
+    else
+        echo -e "  拥塞算法:    ${YELLOW}${CUR_CC:-未设置}${NC}"
+    fi
+    echo -e "  队列规则:    ${CUR_QDISC:-未设置}"
+
+    if lsmod 2>/dev/null | grep -q "^tcp_bbr"; then
+        echo -e "  内核模块:    ${GREEN}已加载${NC}"
+    else
+        echo -e "  内核模块:    ${YELLOW}未加载${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+enable_bbr() {
+    bbr_show_status
+
+    local KERNEL_MAJOR
+    KERNEL_MAJOR=$(uname -r | cut -d. -f1)
+    local KERNEL_MINOR
+    KERNEL_MINOR=$(uname -r | cut -d. -f2)
+
+    if [ "$KERNEL_MAJOR" -lt 4 ] 2>/dev/null || {
+        [ "$KERNEL_MAJOR" -eq 4 ] && [ "$KERNEL_MINOR" -lt 9 ];
+    } 2>/dev/null; then
+        warn "当前内核版本 $(uname -r) 不支持 BBR (需 4.9+)，请先升级内核。"
+        return 1
+    fi
+
+    local BBR_CONF="/etc/sysctl.d/99-bbr.conf"
+    cat > "$BBR_CONF" <<EOF
+# TCP BBR 拥塞控制
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+
+    sysctl --system >/dev/null 2>&1
+    sleep 1
+
+    if [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" = "bbr" ]; then
+        success "BBR 已启用。"
+        info "验证: $(sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc)"
+    else
+        error "BBR 启用失败，请检查内核版本或 VPS 是否支持。"
+        return 1
+    fi
+}
+
+disable_bbr() {
+    echo ""
+    echo -e "${YELLOW}警告: 禁用 BBR 将恢复系统默认的拥塞控制算法 (CUBIC)。${NC}"
+    read -r -p "确认禁用 BBR? [y/N]: " CONFIRM
+    [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ] && { info "已取消。"; return 0; }
+
+    rm -f /etc/sysctl.d/99-bbr.conf
+    sed -i '/^net.core.default_qdisc/d' "$PERF_CONF" 2>/dev/null
+    sed -i '/^net.ipv4.tcp_congestion_control/d' "$PERF_CONF" 2>/dev/null
+    sysctl --system >/dev/null 2>&1
+    success "BBR 已禁用。"
+}
+
+# 2. sysctl 内核调优
+sysctl_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ sysctl 内核参数状态 ══════════════${NC}"
+
+    if [ -f "$PERF_CONF" ]; then
+        echo -e "  调优配置:    ${GREEN}已应用${NC}  (${PERF_CONF})"
+        echo -e "  ${YELLOW}当前生效参数:${NC}"
+        grep -v '^#' "$PERF_CONF" | grep -v '^$' | while read -r line; do
+            local KEY
+            KEY=$(echo "$line" | cut -d= -f1 | tr -d ' ' | tr '.' '_')
+            local VAL
+            VAL=$(echo "$line" | cut -d= -f2- | sed 's/^[ \t]*//')
+            local CUR
+            CUR=$(sysctl -n "$KEY" 2>/dev/null)
+            echo -e "    $line  (当前: $CUR)"
+        done
+    else
+        echo -e "  调优配置:    ${YELLOW}未应用${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+tune_sysctl() {
+    sysctl_show_status
+
+    local MEM_TOTAL_MB
+    MEM_TOTAL_MB=$(free -m | awk '/^Mem:/ {print $2}')
+
+    local SOMAXCONN=4096
+    local SWAPPINESS=10
+    local FILE_MAX=2097152
+    local NR_OPEN=1048576
+
+    if [ "$MEM_TOTAL_MB" -lt 1024 ]; then
+        SWAPPINESS=20
+        SOMAXCONN=2048
+    elif [ "$MEM_TOTAL_MB" -ge 8192 ]; then
+        SWAPPINESS=5
+        SOMAXCONN=8192
+    fi
+
+    [ -f "$PERF_CONF" ] && cp "$PERF_CONF" "$PERF_BAK"
+
+    cat > "$PERF_CONF" <<EOF
+# debian-init 性能调优参数 (自动生成)
+# 内存总量: ${MEM_TOTAL_MB}MB
+
+# --- TCP/网络调优 ---
+net.core.somaxconn = ${SOMAXCONN}
+net.core.netdev_max_backlog = 65535
+net.ipv4.tcp_max_syn_backlog = 65535
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.tcp_fin_timeout = 15
+net.ipv4.tcp_keepalive_time = 600
+net.ipv4.tcp_keepalive_intvl = 30
+net.ipv4.tcp_keepalive_probes = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_fastopen = 3
+
+# --- 内存/Swap ---
+vm.swappiness = ${SWAPPINESS}
+vm.dirty_ratio = 15
+vm.dirty_background_ratio = 5
+
+# --- 文件描述符 ---
+fs.file-max = ${FILE_MAX}
+fs.nr_open = ${NR_OPEN}
+EOF
+
+    cat > /etc/security/limits.d/99-debian-init.conf <<EOF
+# debian-init 文件描述符限制
+* soft nofile 65535
+* hard nofile 65535
+root soft nofile 65535
+root hard nofile 65535
+EOF
+
+    sysctl --system >/dev/null 2>&1
+
+    local ERR=0
+    local CHECK_KEYS=("net.core.somaxconn" "vm.swappiness" "fs.file-max" "fs.nr_open")
+    for KEY in "${CHECK_KEYS[@]}"; do
+        if ! sysctl -n "$KEY" >/dev/null 2>&1; then
+            warn "参数 $KEY 应用失败"
+            ERR=1
+        fi
+    done
+
+    if [ $ERR -eq 0 ]; then
+        success "内核参数已调优并持久化。"
+        info "TCP 连接队列: ${SOMAXCONN}  |  swappiness: ${SWAPPINESS}  |  文件描述符上限: ${FILE_MAX}"
+    else
+        warn "部分参数应用失败。"
+    fi
+}
+
+restore_sysctl() {
+    echo ""
+    echo -e "${YELLOW}警告: 将恢复为 Debian 默认内核参数。${NC}"
+    read -r -p "确认恢复默认参数? [y/N]: " CONFIRM
+    [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ] && { info "已取消。"; return 0; }
+
+    if [ -f "$PERF_BAK" ]; then
+        mv "$PERF_BAK" "$PERF_CONF"
+        info "已从备份恢复调优配置。"
+    else
+        rm -f "$PERF_CONF"
+    fi
+    rm -f /etc/security/limits.d/99-debian-init.conf
+    sysctl --system >/dev/null 2>&1
+    success "内核参数已恢复为默认。"
+}
+
+# 3. systemd-journald 调优
+journald_show_status() {
+    echo ""
+    echo -e "${GREEN}══════════════ journald 日志状态 ══════════════${NC}"
+
+    if [ -d "/var/log/journal" ]; then
+        local CUR_SIZE
+        CUR_SIZE=$(journalctl --disk-usage 2>/dev/null | awk '{print $1, $2}' | head -1)
+        echo -e "  当前占用:    ${CUR_SIZE}"
+    else
+        echo -e "  当前占用:    ${YELLOW}日志未持久化${NC}"
+    fi
+
+    if [ -f "$JOURNALD_CONF" ]; then
+        echo -e "  调优配置:    ${GREEN}已应用${NC}  (${JOURNALD_CONF})"
+        grep -v '^#' "$JOURNALD_CONF" | grep -v '^$'
+    else
+        echo -e "  调优配置:    ${YELLOW}未应用${NC}"
+    fi
+
+    echo -e "${GREEN}═══════════════════════════════════════════════${NC}"
+    echo ""
+}
+
+tune_journald() {
+    journald_show_status
+
+    [ -f "$JOURNALD_CONF" ] && cp "$JOURNALD_CONF" "$JOURNALD_BAK"
+
+    mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+
+    cat > "$JOURNALD_CONF" <<EOF
+[Journal]
+# 日志总大小上限 200M
+SystemMaxUse=200M
+# 单日志文件最大 50M
+SystemMaxFileSize=50M
+# 保留 2 周
+MaxRetentionSec=2week
+# 自动删除
+MaxFileSec=1week
+# 启用持久化存储
+Storage=persistent
+EOF
+
+    systemctl restart systemd-journald
+
+    sleep 1
+    if systemctl is-active --quiet systemd-journald; then
+        success "journald 已调优: 总上限 200M, 单文件 50M, 保留 2 周。"
+        info "验证: $(journalctl --disk-usage 2>&1 | head -1)"
+    else
+        error "journald 重启失败！"
+        [ -f "$JOURNALD_BAK" ] && mv "$JOURNALD_BAK" "$JOURNALD_CONF"
+        systemctl restart systemd-journald
+        return 1
+    fi
+}
+
+restore_journald() {
+    echo ""
+    echo -e "${YELLOW}警告: 将恢复 journald 默认配置，可能导致日志占用空间不受限制。${NC}"
+    read -r -p "确认恢复默认配置? [y/N]: " CONFIRM
+    [ "${CONFIRM}" != "y" ] && [ "${CONFIRM}" != "Y" ] && { info "已取消。"; return 0; }
+
+    if [ -f "$JOURNALD_BAK" ]; then
+        mv "$JOURNALD_BAK" "$JOURNALD_CONF"
+    else
+        rm -f "$JOURNALD_CONF"
+    fi
+    systemctl restart systemd-journald
+    success "journald 配置已恢复。"
+}
+
+# --- 性能优化子菜单 ---
+performance_menu() {
+    while true; do
+        echo ""
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "${GREEN}       性能优化${NC}"
+        echo -e "${GREEN}----------------------------------------${NC}"
+        echo -e "  ${YELLOW}1${NC}) BBR 拥塞控制       - 启用/禁用 TCP BBR"
+        echo -e "  ${YELLOW}2${NC}) sysctl 内核调优    - TCP/内存/文件描述符"
+        echo -e "  ${YELLOW}3${NC}) journald 日志优化  - 限制日志大小/保留期"
+        echo -e "  ${YELLOW}0${NC}) 返回主菜单"
+        echo -e "${GREEN}----------------------------------------${NC}"
+
+        read -r -p "请选择 [1-3/0]: " PERF_CHOICE
+
+        case "${PERF_CHOICE}" in
+            1)
+                while true; do
+                    bbr_show_status
+                    echo -e "  ${YELLOW}a${NC}) 启用 BBR"
+                    echo -e "  ${YELLOW}b${NC}) 禁用 BBR"
+                    echo -e "  ${YELLOW}0${NC}) 返回"
+                    read -r -p "请选择 [a/b/0]: " BBR_OPT
+                    case "${BBR_OPT}" in
+                        a|A) enable_bbr ;;
+                        b|B) disable_bbr ;;
+                        0) break ;;
+                        *) warn "无效输入。" ;;
+                    esac
+                done
+                ;;
+            2)
+                while true; do
+                    sysctl_show_status
+                    echo -e "  ${YELLOW}a${NC}) 应用调优"
+                    echo -e "  ${YELLOW}b${NC}) 恢复默认"
+                    echo -e "  ${YELLOW}0${NC}) 返回"
+                    read -r -p "请选择 [a/b/0]: " SYS_OPT
+                    case "${SYS_OPT}" in
+                        a|A) tune_sysctl ;;
+                        b|B) restore_sysctl ;;
+                        0) break ;;
+                        *) warn "无效输入。" ;;
+                    esac
+                done
+                ;;
+            3)
+                while true; do
+                    journald_show_status
+                    echo -e "  ${YELLOW}a${NC}) 应用调优"
+                    echo -e "  ${YELLOW}b${NC}) 恢复默认"
+                    echo -e "  ${YELLOW}0${NC}) 返回"
+                    read -r -p "请选择 [a/b/0]: " J_OPT
+                    case "${J_OPT}" in
+                        a|A) tune_journald ;;
+                        b|B) restore_journald ;;
+                        0) break ;;
+                        *) warn "无效输入。" ;;
+                    esac
+                done
+                ;;
+            0) return 0 ;;
+            *) warn "无效输入 '${PERF_CHOICE}'，请重新选择。" ;;
+        esac
+    done
+}
+
 # --- 收集安全加固各项状态 ---
 gather_security_status() {
     SEC_NAMES[1]="UFW 防火墙"
@@ -1694,6 +2050,7 @@ show_menu() {
     echo -e "  ${YELLOW}1${NC}) 初始化配置              - Root SSH / 软件源 / 常用工具 / service修复"
     echo -e "  ${YELLOW}2${NC}) 系统基础配置            - 时区 / Locale / 主机名 / Swap"
     echo -e "  ${YELLOW}3${NC}) 安全加固                - UFW / Fail2Ban / SSH密钥 / 自动更新"
+    echo -e "  ${YELLOW}4${NC}) 性能优化                - BBR / sysctl / journald"
     echo -e "  ${YELLOW}0${NC}) 退出脚本"
     echo -e "${GREEN}============================================${NC}"
 }
@@ -1704,7 +2061,7 @@ main() {
 
     while true; do
         show_menu
-        read -r -p "请输入选项数字 [0-3]: " CHOICE
+        read -r -p "请输入选项数字 [0-4]: " CHOICE
 
         case "${CHOICE}" in
             1)
@@ -1716,12 +2073,15 @@ main() {
             3)
                 security_menu
                 ;;
+            4)
+                performance_menu
+                ;;
             0)
                 info "用户选择退出，脚本结束。"
                 exit 0
                 ;;
             *)
-                warn "无效输入 '${CHOICE}'，请输入 0-3 之间的数字。"
+                warn "无效输入 '${CHOICE}'，请输入 0-4 之间的数字。"
                 continue
                 ;;
         esac
